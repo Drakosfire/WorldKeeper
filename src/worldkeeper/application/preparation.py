@@ -22,6 +22,7 @@ from worldkeeper.integrations.dungeonmind.vnext_prepare import (
 from .authority import GovernedPreparationAuthority, PreparationAuthorityWitness
 from .contracts import (
     AssertionMetadata,
+    AudienceAssertionMetadata,
     AuthorityRef,
     CreateFact,
     CreateObject,
@@ -62,8 +63,11 @@ def _required(value: str, reason: str) -> str:
     return value
 
 
-def _metadata_copy(value: AssertionMetadata) -> AssertionMetadata:
-    return AssertionMetadata(
+def _metadata_copy(
+    value: AssertionMetadata | AudienceAssertionMetadata,
+) -> AssertionMetadata | AudienceAssertionMetadata:
+    return replace(
+        value,
         scope=tuple(ScopeBinding(axis=item.axis, value=item.value) for item in value.scope),
         visibility=Visibility(
             kind=value.visibility.kind,
@@ -71,7 +75,6 @@ def _metadata_copy(value: AssertionMetadata) -> AssertionMetadata:
         ),
         epistemic_basis=value.epistemic_basis,
         claim_mode=value.claim_mode,
-        standing=value.standing,
         evidence_ref_ids=tuple(value.evidence_ref_ids),
         temporal_scope=TemporalScope(
             kind=value.temporal_scope.kind,
@@ -294,10 +297,14 @@ class WorldChangePreparer:
             raise InvalidWorldChange("durable_endpoint_absent")
 
     @staticmethod
-    def _validate_metadata(metadata: AssertionMetadata) -> None:
+    def _validate_metadata(metadata: AssertionMetadata | AudienceAssertionMetadata) -> None:
         _required(metadata.epistemic_basis, "blank_epistemic_basis")
         _required(metadata.claim_mode, "blank_claim_mode")
-        _required(metadata.standing, "blank_standing")
+        if isinstance(metadata, AudienceAssertionMetadata):
+            if metadata.lifecycle != "active":
+                raise InvalidWorldChange("new_assertion_requires_active_lifecycle")
+        else:
+            _required(metadata.standing, "blank_standing")
         for evidence_id in metadata.evidence_ref_ids:
             _required(evidence_id, "blank_evidence_ref_id")
         if len(metadata.evidence_ref_ids) != len(set(metadata.evidence_ref_ids)):
