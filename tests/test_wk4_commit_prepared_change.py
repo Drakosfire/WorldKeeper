@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from dungeonmind.application.vnext.builder import NATIVE_AUDIENCE_GRAPH_SCHEMA
 from dungeonmind.application.vnext.materialization import (
     NATIVE_VNEXT_GRAPH_SCHEMA,
     encode_native_graph_payload,
@@ -71,7 +72,8 @@ def descriptors():
     return contract, profile
 
 
-def repository(*, semantic_profile: SemanticProfileDescriptorV2 | None = None):
+def repository(*, semantic_profile: SemanticProfileDescriptorV2 | None = None,
+               graph_schema=NATIVE_VNEXT_GRAPH_SCHEMA):
     repo = InMemoryKnowledgeRevisionRepository()
     contract, profile = descriptors()
     profile = semantic_profile or profile
@@ -95,7 +97,7 @@ def repository(*, semantic_profile: SemanticProfileDescriptorV2 | None = None):
         PublishKnowledgeRevisionCommand(
             space_id="space:lab",
             operation_ids=["op:genesis"],
-            graph_schema=NATIVE_VNEXT_GRAPH_SCHEMA,
+            graph_schema=graph_schema,
             graph_payload=payload,
             domain_contract_ref=DomainContractRef(
                 domain_id=contract.domain_id,
@@ -169,9 +171,27 @@ def committer(repo) -> WorldChangeCommitter:
     return WorldChangeCommitter(DungeonMindVNextCommitAuthority(repo))
 
 
-def test_canonical_commit_verifies_exact_child_and_replays_same_mapping() -> None:
-    repo = repository()
-    prepared = prepare(repo, intent(), "prepared:wk4-canonical")
+@pytest.mark.parametrize("graph_schema", [NATIVE_VNEXT_GRAPH_SCHEMA, NATIVE_AUDIENCE_GRAPH_SCHEMA])
+def test_canonical_commit_verifies_exact_child_and_replays_same_mapping(graph_schema) -> None:
+    from dataclasses import replace
+    from worldkeeper import AudienceAssertionMetadata
+
+    repo = repository(graph_schema=graph_schema)
+    change = intent()
+    if graph_schema == NATIVE_AUDIENCE_GRAPH_SCHEMA:
+        relationship = change.operations[-1]
+        assert isinstance(relationship, CreateRelationship)
+        active = AudienceAssertionMetadata(
+            scope=relationship.metadata.scope,
+            visibility=relationship.metadata.visibility,
+            epistemic_basis="asserted",
+            claim_mode="lab:fact",
+            lifecycle="active",
+            evidence_ref_ids=("ev:lab",),
+            temporal_scope=TemporalScope(),
+        )
+        change = replace(change, operations=(*change.operations[:-1], replace(relationship, metadata=active)))
+    prepared = prepare(repo, change, "prepared:wk4-canonical")
     service = committer(repo)
 
     first = service.commit_prepared_change(prepared, "user:keeper")
@@ -193,6 +213,10 @@ def test_canonical_commit_verifies_exact_child_and_replays_same_mapping() -> Non
         for item in child.graph_payload["assertions"]
         if item["assertion_id"] == first.assertion_results[0].durable_assertion_id
     )
+    assert child.revision.graph_schema == graph_schema
+    if graph_schema == NATIVE_AUDIENCE_GRAPH_SCHEMA:
+        assert assertion["metadata"]["lifecycle"] == "active"
+        assert "standing" not in assertion["metadata"]
     assert assertion["subject_entity_id"] == first.object_results[0].durable_object_id
     assert assertion["value"] == {"kind": "entity_ref", "entity_id": "ent:castle"}
 
