@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from dungeonmind.application.vnext.builder import NATIVE_AUDIENCE_GRAPH_SCHEMA
 from dungeonmind.application.vnext.materialization import (
     NATIVE_VNEXT_GRAPH_SCHEMA,
     encode_native_graph_payload,
@@ -52,7 +53,7 @@ def descriptors():
     return contract, profile
 
 
-def repository():
+def repository(graph_schema=NATIVE_VNEXT_GRAPH_SCHEMA):
     repo = InMemoryKnowledgeRevisionRepository()
     contract, profile = descriptors()
     payload = encode_native_graph_payload(
@@ -74,7 +75,7 @@ def repository():
     command = PublishKnowledgeRevisionCommand(
         space_id="space:lab",
         operation_ids=["op:genesis"],
-        graph_schema=NATIVE_VNEXT_GRAPH_SCHEMA,
+        graph_schema=graph_schema,
         graph_payload=payload,
         domain_contract_ref=DomainContractRef(
             domain_id=contract.domain_id,
@@ -92,8 +93,9 @@ def repository():
     return repo
 
 
-def test_adapter_reads_exact_native_authority_without_mutation() -> None:
-    repo = repository()
+@pytest.mark.parametrize("schema", [NATIVE_VNEXT_GRAPH_SCHEMA, NATIVE_AUDIENCE_GRAPH_SCHEMA])
+def test_adapter_reads_exact_native_authority_without_mutation(schema: str) -> None:
+    repo = repository(schema)
     head_before = repo.get_head("space:lab")
     events_before = repo.head_events("space:lab")
     adapter = DungeonMindVNextPreparationAuthority(repo)
