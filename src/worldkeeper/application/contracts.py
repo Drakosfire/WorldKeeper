@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TypeAlias
+from typing import Literal, TypeAlias
 
 JsonAtom: TypeAlias = str | int | float | bool | None
 
@@ -107,6 +107,18 @@ class AssertionMetadata:
 
 
 @dataclass(frozen=True, slots=True)
+class AudienceAssertionMetadata:
+    scope: tuple[ScopeBinding, ...]
+    visibility: Visibility
+    epistemic_basis: str
+    claim_mode: str
+    lifecycle: Literal["active", "retracted"]
+    evidence_ref_ids: tuple[str, ...]
+    temporal_scope: TemporalScope
+    domain_metadata: tuple[DomainMetadata, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class LiteralFactValue:
     value: FrozenJson
 
@@ -144,7 +156,7 @@ class CreateFact:
     client_op_id: str
     predicate: str
     value: FactValue
-    metadata: AssertionMetadata
+    metadata: AssertionMetadata | AudienceAssertionMetadata
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,7 +177,7 @@ class CreateRelationship:
     source: EndpointRef
     predicate: str
     target: EndpointRef
-    metadata: AssertionMetadata
+    metadata: AssertionMetadata | AudienceAssertionMetadata
 
 
 WorldOperation: TypeAlias = CreateObject | UseExisting | CreateRelationship

@@ -530,3 +530,34 @@ def test_metadata_conversion_matches_dungeonmind_contract() -> None:
         evidence_ref_ids=["ev:lab"],
         temporal_scope=TimelessTemporalScope(),
     )
+
+
+def test_audience_metadata_survives_preparation_and_compilation() -> None:
+    from dungeonmind.contracts.vnext.prospective import ProspectiveKnowledgeContributionV2
+    from worldkeeper import AudienceAssertionMetadata
+
+    base = canonical_intent()
+    source = base.operations[1]
+    assert isinstance(source, CreateRelationship)
+    prepared = preparer()[0].prepare_change(
+        replace(base, operations=(
+            base.operations[0],
+            replace(source, metadata=AudienceAssertionMetadata(
+                scope=source.metadata.scope,
+                visibility=Visibility("labels_any", ("lab:hidden",)),
+                epistemic_basis="asserted",
+                claim_mode="lab:fact",
+                lifecycle="active",
+                evidence_ref_ids=("ev:lab",),
+                temporal_scope=TemporalScope(),
+            )),
+        ))
+    )
+    plan = compile_prepared_change_to_dungeonmind(prepared)
+    assert isinstance(plan.prospective_contribution, ProspectiveKnowledgeContributionV2)
+    claim = plan.prospective_contribution.model_dump(mode="json")["items"][1]["metadata"]
+    assert claim["visibility"] == {"kind": "labels_any", "labels": ["lab:hidden"]}
+    assert claim["lifecycle"] == "active"
+    assert claim["evidence_ref_ids"] == ["ev:lab"]
+    assert "standing" not in claim
+    assert compile_prepared_change_to_dungeonmind(prepared) == plan

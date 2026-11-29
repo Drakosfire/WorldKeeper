@@ -28,6 +28,7 @@ from .application.commit import (
 )
 from .application.contracts import (
     AssertionMetadata,
+    AudienceAssertionMetadata,
     CommittedAssertionResult,
     CommittedObjectResult,
     CommitVerification,
@@ -52,6 +53,7 @@ from .application.service import WorldChangeService
 
 __all__ = [
     "AssertionMetadata",
+    "AudienceAssertionMetadata",
     "AuthorityIntegrityFailure",
     "AuthorityUnavailable",
     "CommitAuthorityIntegrityFailure",

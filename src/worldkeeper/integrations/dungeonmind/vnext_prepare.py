@@ -36,6 +36,7 @@ from dungeonmind.contracts.vnext.common import (
 from dungeonmind.contracts.vnext.contribution import ContributionDisposition
 from dungeonmind.contracts.vnext.domain import (
     AssertionMetadata as DungeonMindAssertionMetadata,
+    AssertionMetadataV2,
 )
 from dungeonmind.contracts.vnext.domain import (
     DomainContractDescriptor,
@@ -49,11 +50,14 @@ from dungeonmind.contracts.vnext.prospective import (
     DurableEntityRef,
     EntityOperand,
     ProspectiveContributionItem,
+    ProspectiveContributionItemV2,
     ProspectiveCreateAssertion,
+    ProspectiveCreateAssertionV2,
     ProspectiveCreateEntity,
     ProspectiveEntityRef,
     ProspectiveEntityRefValue,
     ProspectiveKnowledgeContribution,
+    ProspectiveKnowledgeContributionV2,
 )
 from dungeonmind.domain.canonical import canonical_sha256
 from dungeonmind.domain.errors import (
@@ -71,6 +75,7 @@ from worldkeeper.application.authority import (
 )
 from worldkeeper.application.contracts import (
     AssertionMetadata,
+    AudienceAssertionMetadata,
     AuthorityRef,
     CreateObject,
     CreateRelationship,
@@ -188,7 +193,7 @@ class DungeonMindVNextPreparationAuthority:
 class DungeonMindPreparedProspectivePlan:
     """Fresh compile output for a single immutable prepared change."""
 
-    prospective_contribution: ProspectiveKnowledgeContribution
+    prospective_contribution: ProspectiveKnowledgeContribution | ProspectiveKnowledgeContributionV2
     dispositions: tuple[ContributionDisposition, ...]
     publication: GovernedPublicationIdentity
     domain_contract: DomainContractDescriptor
@@ -234,13 +239,14 @@ def _temporal(value: TemporalScope) -> DungeonMindTemporalScope:
     raise ValueError("invalid temporal scope")
 
 
-def _metadata(value: AssertionMetadata) -> DungeonMindAssertionMetadata:
-    return DungeonMindAssertionMetadata(
+def _metadata(
+    value: AssertionMetadata | AudienceAssertionMetadata,
+) -> DungeonMindAssertionMetadata | AssertionMetadataV2:
+    fields = dict(
         scope=[DungeonMindScopeBinding(axis=item.axis, value=item.value) for item in value.scope],
         visibility=_visibility(value.visibility),
         epistemic_basis=EpistemicBasis(value.epistemic_basis),
         claim_mode=value.claim_mode,
-        standing=KnowledgeStanding(value.standing),
         evidence_ref_ids=list(value.evidence_ref_ids),
         temporal_scope=_temporal(value.temporal_scope),
         domain_metadata=[
@@ -251,6 +257,10 @@ def _metadata(value: AssertionMetadata) -> DungeonMindAssertionMetadata:
             for item in value.domain_metadata
         ],
     )
+
+    if isinstance(value, AudienceAssertionMetadata):
+        return AssertionMetadataV2(**fields, lifecycle=value.lifecycle)
+    return DungeonMindAssertionMetadata(**fields, standing=KnowledgeStanding(value.standing))
 
 
 def _entity_operand(value: DurableObjectRef | ResultOf) -> EntityOperand:
@@ -277,11 +287,20 @@ def _plan_payload(plan: DungeonMindPreparedProspectivePlan) -> dict[str, object]
     }
 
 
+def _create_assertion(*, metadata, **fields):
+    assertion_model = (
+        ProspectiveCreateAssertionV2
+        if isinstance(metadata, AssertionMetadataV2)
+        else ProspectiveCreateAssertion
+    )
+    return assertion_model(**fields, metadata=metadata)
+
+
 def _compile_prepared_change_to_dungeonmind(
     prepared: PreparedWorldChange,
 ) -> DungeonMindPreparedProspectivePlan:
     """Build one compile plan before checking its sealed digest."""
-    items: list[ProspectiveContributionItem] = []
+    items: list[ProspectiveContributionItem | ProspectiveContributionItemV2] = []
     for operation in prepared.prepared_operations:
         if isinstance(operation, CreateObject):
             items.append(
@@ -306,7 +325,7 @@ def _compile_prepared_change_to_dungeonmind(
                 else:  # pragma: no cover - closed union defense
                     raise ValueError("unsupported fact value")
                 items.append(
-                    ProspectiveCreateAssertion(
+                    _create_assertion(
                         item_id=_stable_id(
                             prepared.prepared_change_id, "fact-item", fact.client_op_id
                         ),
@@ -319,7 +338,7 @@ def _compile_prepared_change_to_dungeonmind(
                 )
         elif isinstance(operation, CreateRelationship):
             items.append(
-                ProspectiveCreateAssertion(
+                _create_assertion(
                     item_id=_stable_id(
                         prepared.prepared_change_id,
                         "relationship-item",
@@ -332,7 +351,13 @@ def _compile_prepared_change_to_dungeonmind(
                     metadata=_metadata(operation.metadata),
                 )
             )
-    contribution = ProspectiveKnowledgeContribution(
+    modern = any(isinstance(item, ProspectiveCreateAssertionV2) for item in items)
+    if modern and any(isinstance(item, ProspectiveCreateAssertion) for item in items):
+        raise ValueError("prepared intent mixes assertion policy versions")
+    contribution_model = (
+        ProspectiveKnowledgeContributionV2 if modern else ProspectiveKnowledgeContribution
+    )
+    contribution = contribution_model(
         contribution_id=_stable_id(
             prepared.prepared_change_id, "contribution", prepared.prepared_change_id
         ),
