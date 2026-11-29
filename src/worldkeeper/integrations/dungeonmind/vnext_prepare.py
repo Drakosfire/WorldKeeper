@@ -120,7 +120,9 @@ class DungeonMindVNextPreparationAuthority:
         parsed = self._read(
             lambda: build_parsed_knowledge_revision(
                 revision=revision,
-                decoded_content=decode_native_graph_payload(stored.graph_payload),
+                decoded_content=decode_native_graph_payload(
+                    stored.graph_payload, graph_schema=revision.graph_schema,
+                ),
             )
         )
         if (
