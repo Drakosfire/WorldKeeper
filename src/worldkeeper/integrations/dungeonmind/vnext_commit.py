@@ -24,12 +24,13 @@ from dungeonmind.application.vnext.prospective import (
 )
 from dungeonmind.application.vnext.publication import get_publication_receipt
 from dungeonmind.application.vnext.records import StoredKnowledgeRevision
-from dungeonmind.contracts.vnext.domain import Assertion, EntityRefValue
+from dungeonmind.contracts.vnext.domain import Assertion, AssertionV2, EntityRefValue
 from dungeonmind.contracts.vnext.prospective import (
     DurableEntityRef,
     EntityOperand,
     KnowledgeProspectivePublication,
     ProspectiveCreateAssertion,
+    ProspectiveCreateAssertionV2,
     ProspectiveCreateEntity,
     ProspectiveEntityRef,
     ProspectiveEntityRefValue,
@@ -287,7 +288,9 @@ class DungeonMindVNextCommitAuthority:
         try:
             return build_parsed_knowledge_revision(
                 revision=stored.revision,
-                decoded_content=decode_native_graph_payload(stored.graph_payload),
+                decoded_content=decode_native_graph_payload(
+                    stored.graph_payload, graph_schema=stored.revision.graph_schema,
+                ),
             )
         except Exception as exc:
             if committed:
@@ -325,7 +328,7 @@ class DungeonMindVNextCommitAuthority:
         prospective_items = tuple(
             item
             for item in plan.prospective_contribution.items
-            if isinstance(item, ProspectiveCreateEntity | ProspectiveCreateAssertion)
+            if isinstance(item, ProspectiveCreateEntity | ProspectiveCreateAssertion | ProspectiveCreateAssertionV2)
         )
         expected = {
             item.client_op_id: "entity"
@@ -355,8 +358,9 @@ class DungeonMindVNextCommitAuthority:
             ):
                 raise ValueError("bound assertion absent from child")
             item = plan_items[key]
-            assert isinstance(item, ProspectiveCreateAssertion)
-            expected_assertion = Assertion(
+            assert isinstance(item, ProspectiveCreateAssertion | ProspectiveCreateAssertionV2)
+            model = AssertionV2 if isinstance(item, ProspectiveCreateAssertionV2) else Assertion
+            expected_assertion = model(
                 assertion_id=binding.durable_id,
                 subject_entity_id=_resolve_operand(item.subject, bindings),
                 predicate=item.predicate,
