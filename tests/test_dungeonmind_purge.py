@@ -531,6 +531,7 @@ def test_pdf_bytes_are_verified_in_partial_partition_logic():
         deleted=PurgeCounts(source_records=1),
         protected_shared=preview.protected_shared,
         remaining=PurgeCounts(source_bytes=preview.affected.source_bytes),
+        shared_data_preserved=True,
     )
     port.commit_purge = lambda _: partial
     with pytest.raises(PurgePartialFailure):
