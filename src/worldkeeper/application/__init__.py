@@ -50,6 +50,7 @@ from .contracts import (
 from .preparation import InvalidWorldChange, WorldChangePreparer
 from .purge import (
     GraphObjectPurgeTarget,
+    NativePdfSourceRevisionPurgeTarget,
     OwnerScopedPurgeAuthority,
     OwnerScopedPurgeCoordinator,
     PurgeAuthorityIntegrityFailure,
@@ -74,6 +75,7 @@ from .service import WorldChangeService
 
 __all__ = [
     "GraphObjectPurgeTarget",
+    "NativePdfSourceRevisionPurgeTarget",
     "OwnerScopedPurgeAuthority",
     "OwnerScopedPurgeCoordinator",
     "PurgeAuthorityIntegrityFailure",
