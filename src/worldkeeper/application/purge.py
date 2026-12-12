@@ -336,7 +336,7 @@ def _digest_payload(payload: dict[str, object]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _preview_digest(preview: PurgePreview) -> str:
+def _preview_digest(preview: PurgePreview | PurgeAuthorityPreview) -> str:
     return _digest_payload(
         _preview_payload(
             owner_id=preview.owner_id,

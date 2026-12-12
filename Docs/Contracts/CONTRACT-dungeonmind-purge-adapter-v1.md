@@ -1,0 +1,88 @@
+# DungeonMind adapter for confirmed permanent purge
+
+This extends [the owner-scoped purge contract](CONTRACT-owner-scoped-permanent-purge-v1.md)
+under [DungeonOverMind #119](https://github.com/Drakosfire/DungeonOverMind/issues/119).
+It supplies the adapter that the original boundary left open. The host must compose
+a compatible DungeonMind deletion authority and Buddy owner guard. Installing this
+package alone does not activate any deletion path.
+
+## Composition
+
+Create a fresh adapter for each operation and authenticated request. Only Buddy's
+trusted backend resolves the active, exclusive World binding and local inventory.
+
+```python
+from dungeonmind.infrastructure.postgres.vnext_deletion import PostgresDeletionAuthority
+from worldkeeper import OwnerScopedPurgeCoordinator, PurgePreviewRequest
+from worldkeeper.integrations.dungeonmind import DungeonMindPurgeAuthority
+
+adapter = DungeonMindPurgeAuthority(
+    authority=PostgresDeletionAuthority(database, guard=buddy_locked_scope),
+    actor_subject=session_subject,
+    request=native_request,
+    native_preview=stored_native_preview,  # None for a fresh preview
+)
+service = OwnerScopedPurgeCoordinator(adapter)
+```
+
+The exact native request contains a canonical UUID `operation_id`, `owner_subject`,
+`managed_world_id`, `space_id`, positive integer `catalog_revision` and
+`binding_version`, `inventory_sha256`, `expected_revision_id`, `target_kind`
+and `target_id`. Include `content_sha256` only for a PDF. Hash fields use
+lowercase hexadecimal SHA-256.
+
+| Native kind | Target for PurgePreviewRequest | Exact native target_id |
+| --- | --- | --- |
+| world | WorldPurgeTarget(space_id) | Bound space_id |
+| entity | GraphObjectPurgeTarget(space_id, entity_id) | Published entity ID |
+| assertion | GraphObjectPurgeTarget(space_id, assertion_id) | Published assertion ID |
+| pdf_revision | NativePdfSourceRevisionPurgeTarget(space_id, source_revision_id) | Exact source revision ID |
+
+The native preview digest binds the full typed request, native state and counts.
+It becomes the WorldKeeper authority version. Equal target strings across entity
+and assertion namespaces remain distinct. A PDF content hash binds the bytes the
+owner reviewed. It never selects rows to delete.
+
+## Review and execution
+
+1. Call `service.preview_purge(PurgePreviewRequest(session_subject, target))`.
+   Show the returned affected and protected counts with Buddy's local impact.
+   Blocked previews have no executable native preview. Show the blockers and
+   dependency counts. Zero affected counts on a refusal do not establish safety.
+2. Keep the exact request, eligible WorldKeeper preview and
+   `adapter.native_preview` in the owner-scoped Buddy journal. Native counts
+   distinguish aliases, affected rows, native sources, PDF revisions and PDF
+   bytes. WorldKeeper combines native and PDF records into `source_records`.
+   Its `source_bytes` measures PDF bytes. Publication receipts are a subset of
+   all receipts. Counts overlap and must not be summed into a total.
+3. Require explicit confirmation of that stored preview, then durably freeze
+   Buddy writes for the affected scope. Bind the operation to the request's
+   canonical SHA-256, the preview's `authority_version` and its `purge_id`.
+   Recheck the authenticated owner, exclusive binding, local inventory and
+   versions under the Buddy guard through the native commit. For an active PDF
+   operation the guard must supply exact `dependent_citations`,
+   `dependent_publications` and `shared_byte_references`. Missing or nonzero
+   dependency counts block deletion.
+4. Restore the adapter with the original trusted request and native preview.
+   Call `service.commit_purge(stored_preview, echoed_confirmation, session_subject)`.
+   A successful call verifies an independently read DungeonMind receipt. The
+   adapter exposes a detached `native_receipt` for the host. For graph writes
+   the new authority version is the verified child revision ID. A World has no
+   remaining head and a PDF leaves the graph head unchanged. For both, the
+   new authority version is the canonical receipt hash.
+5. Complete Buddy-local deletion idempotently only after the verified result.
+   Keep recovery authority scoped to this exact operation until cleanup finishes.
+
+## Recovery
+
+After an interrupted call, reauthenticate and rebuild the adapter from the
+journal. Call `service.recover_purge(stored_preview, echoed_confirmation)`.
+This reads only the receipt. DungeonMind commits atomically. Buddy's separate
+cleanup can fail after that commit and must resume from this verified result.
+
+A missing or unavailable receipt can yield `PurgeOutcomeUnknown`. Retain the
+freeze and retry only the same confirmed operation under an active owner guard.
+A recovery-only guard cannot start a new write. Treat conflicting or corrupt
+evidence as a stop for investigation. A stale uncommitted proposal requires a
+fresh review. Never substitute the latest graph head or a fresh operation ID
+while an earlier outcome is unresolved.
