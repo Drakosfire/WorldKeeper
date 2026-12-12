@@ -144,3 +144,29 @@ def test_explicit_historical_import_preserves_original_class_identity() -> None:
         timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+
+def test_purge_boundary_is_transport_and_persistence_neutral() -> None:
+    root = Path(__file__).parents[1] / "src" / "worldkeeper"
+    source = (root / "application" / "purge.py").read_text(encoding="utf-8")
+    forbidden = (
+        "dungeonmind",
+        "DungeonBuddy",
+        "fastapi",
+        "sqlalchemy",
+        "psycopg",
+        "postgres",
+        "sqlite",
+    )
+    assert not any(name in source for name in forbidden)
+
+
+def test_purge_contract_is_public_without_exporting_a_durable_adapter() -> None:
+    import worldkeeper
+
+    assert hasattr(worldkeeper, "WorldPurgeService")
+    assert hasattr(worldkeeper, "OwnerScopedPurgeCoordinator")
+    assert hasattr(worldkeeper, "GraphObjectPurgeTarget")
+    assert hasattr(worldkeeper, "WorldPurgeTarget")
+    assert not hasattr(worldkeeper, "DungeonMindPurgeAuthority")
