@@ -364,7 +364,13 @@ class OwnerScopedPurgeCoordinator:
         try:
             result = self._authority.commit_purge(command)
         except PurgeAuthorityUnavailable:
-            recovered = self._authority.recover_purge(preview.owner_id, preview.purge_id)
+            try:
+                recovered = self._authority.recover_purge(
+                    preview.owner_id,
+                    preview.purge_id,
+                )
+            except PurgeAuthorityUnavailable:
+                raise PurgeOutcomeUnknown(preview.purge_id) from None
             if recovered is None:
                 raise PurgeOutcomeUnknown(preview.purge_id) from None
             return self._reshape_result(preview, recovered, recovered=True)
@@ -378,7 +384,10 @@ class OwnerScopedPurgeCoordinator:
         self._validate_confirmation(preview, confirmation)
         if preview.blockers:
             raise PurgeBlocked(preview.blockers)
-        result = self._authority.recover_purge(preview.owner_id, preview.purge_id)
+        try:
+            result = self._authority.recover_purge(preview.owner_id, preview.purge_id)
+        except PurgeAuthorityUnavailable:
+            raise PurgeOutcomeUnknown(preview.purge_id) from None
         if result is None:
             raise PurgeOutcomeUnknown(preview.purge_id)
         return self._reshape_result(preview, result, recovered=True)
