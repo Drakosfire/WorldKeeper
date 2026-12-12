@@ -31,6 +31,16 @@ class GraphObjectPurgeTarget:
 
 
 @dataclass(frozen=True, slots=True)
+class NativePdfSourceRevisionPurgeTarget:
+    space_id: str
+    source_revision_id: str
+
+    def __post_init__(self) -> None:
+        _required(self.space_id, "space_id")
+        _required(self.source_revision_id, "source_revision_id")
+
+
+@dataclass(frozen=True, slots=True)
 class WorldPurgeTarget:
     space_id: str
 
@@ -38,7 +48,11 @@ class WorldPurgeTarget:
         _required(self.space_id, "space_id")
 
 
-PurgeTarget: TypeAlias = GraphObjectPurgeTarget | WorldPurgeTarget
+PurgeTarget: TypeAlias = (
+    GraphObjectPurgeTarget
+    | NativePdfSourceRevisionPurgeTarget
+    | WorldPurgeTarget
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +61,9 @@ class PurgeCounts:
     assertions: int = 0
     evidence_refs: int = 0
     source_records: int = 0
+    source_bytes: int = 0
+    citations: int = 0
+    publications: int = 0
     revisions: int = 0
     receipts: int = 0
 
@@ -56,6 +73,9 @@ class PurgeCounts:
             "assertions",
             "evidence_refs",
             "source_records",
+            "source_bytes",
+            "citations",
+            "publications",
             "revisions",
             "receipts",
         ):
@@ -68,6 +88,9 @@ class PurgeCounts:
                 self.assertions,
                 self.evidence_refs,
                 self.source_records,
+                self.source_bytes,
+                self.citations,
+                self.publications,
                 self.revisions,
                 self.receipts,
             )
@@ -240,6 +263,9 @@ def _counts_payload(value: PurgeCounts) -> dict[str, int]:
         "assertions": value.assertions,
         "evidence_refs": value.evidence_refs,
         "source_records": value.source_records,
+        "source_bytes": value.source_bytes,
+        "citations": value.citations,
+        "publications": value.publications,
         "revisions": value.revisions,
         "receipts": value.receipts,
     }
@@ -252,6 +278,9 @@ def _add_counts(left: PurgeCounts, right: PurgeCounts) -> PurgeCounts:
         assertions=left.assertions + right.assertions,
         evidence_refs=left.evidence_refs + right.evidence_refs,
         source_records=left.source_records + right.source_records,
+        source_bytes=left.source_bytes + right.source_bytes,
+        citations=left.citations + right.citations,
+        publications=left.publications + right.publications,
         revisions=left.revisions + right.revisions,
         receipts=left.receipts + right.receipts,
     )
@@ -263,6 +292,12 @@ def _target_payload(target: PurgeTarget) -> dict[str, str]:
             "kind": "graph_object",
             "space_id": target.space_id,
             "durable_object_id": target.durable_object_id,
+        }
+    if isinstance(target, NativePdfSourceRevisionPurgeTarget):
+        return {
+            "kind": "native_pdf_source_revision",
+            "space_id": target.space_id,
+            "source_revision_id": target.source_revision_id,
         }
     return {"kind": "world", "space_id": target.space_id}
 
