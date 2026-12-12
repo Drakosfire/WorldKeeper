@@ -1,5 +1,6 @@
 """Native DungeonMind adapters; historical reads opt into ``.compat``."""
 
+from .purge import DungeonMindPurgeAuthority
 from .runtime import DungeonMindWorldKeeperRuntime
 from .vnext_commit import DungeonMindVNextCommitAuthority
 from .vnext_prepare import (
@@ -13,6 +14,7 @@ from .vnext_prepare import (
 
 __all__ = [
     "DungeonMindPreparedProspectivePlan",
+    "DungeonMindPurgeAuthority",
     "DungeonMindVNextCommitAuthority",
     "DungeonMindVNextPreparationAuthority",
     "DungeonMindWorldKeeperRuntime",
