@@ -245,6 +245,18 @@ def _counts_payload(value: PurgeCounts) -> dict[str, int]:
     }
 
 
+
+def _add_counts(left: PurgeCounts, right: PurgeCounts) -> PurgeCounts:
+    return PurgeCounts(
+        objects=left.objects + right.objects,
+        assertions=left.assertions + right.assertions,
+        evidence_refs=left.evidence_refs + right.evidence_refs,
+        source_records=left.source_records + right.source_records,
+        revisions=left.revisions + right.revisions,
+        receipts=left.receipts + right.receipts,
+    )
+
+
 def _target_payload(target: PurgeTarget) -> dict[str, str]:
     if isinstance(target, GraphObjectPurgeTarget):
         return {
@@ -424,10 +436,18 @@ class OwnerScopedPurgeCoordinator:
                 raise PurgeAuthorityIntegrityFailure(
                     "partial purge reports no remaining work"
                 )
+            if _add_counts(result.deleted, result.remaining) != preview.affected:
+                raise PurgeAuthorityIntegrityFailure(
+                    "partial purge counts do not partition reviewed impact"
+                )
             raise PurgePartialFailure(result)
         if not result.remaining.is_zero():
             raise PurgeAuthorityIntegrityFailure(
                 "completed purge reports remaining work"
+            )
+        if result.deleted != preview.affected:
+            raise PurgeAuthorityIntegrityFailure(
+                "completed purge counts do not match reviewed impact"
             )
         return VerifiedPurgeResult(
             purge_id=result.purge_id,
