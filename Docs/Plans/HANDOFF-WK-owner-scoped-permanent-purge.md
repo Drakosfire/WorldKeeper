@@ -1,160 +1,60 @@
-# HANDOFF — WK owner-scoped permanent purge boundary
+# WorldKeeper handoff for permanent deletion
 
-**Status:** ACTIVE — operator-authorized implementation / review pending  
-**Created:** 2026-12-12  
-**Repository:** `Drakosfire/WorldKeeper`  
-**Design/implementation base:** `main@1eeb28342f4bc81ced92bc108bcf3f5b4aadeb2a`  
-**Branch:** `purge/owner-scoped-permanent-boundary`  
-**PR topology:** parallel-independent from open process-only PR #15  
-**Operator authorization:** confirmed permanent deletion from Buddy's World library; WorldKeeper graph-object + World purge boundary; disposable fixtures only; never delete user data  
-**Coordination owner:** DungeonOverMind for cross-repository sequencing  
-**Buddy thread:** `01a266c5-5021-7830-849b-011de1966225`
+The authorized World library change is in review on
+[`purge/owner-scoped-permanent-boundary`](https://github.com/Drakosfire/WorldKeeper/pull/21).
+The implementation base is `main@1eeb28342f4bc81ced92bc108bcf3f5b4aadeb2a`.
+The operator authorized disposable fixtures only. Merge, deployment and live
+data operations require separate authorization.
 
-## Mission
+## Boundary
 
-Add one transport-neutral semantic boundary for permanent owner-scoped purge:
+The [owner-scoped purge contract](../Contracts/CONTRACT-owner-scoped-permanent-purge-v1.md)
+defines one review, confirmation and recovery API for a published entity,
+a published assertion, one native PDF revision or a whole World.
 
-```text
-owner + exact target
-→ durable-authority preview
-→ affected/protected counts + blockers + exact version
-→ immutable confirmation
-→ explicit confirmed purge
-→ verified durable outcome
-→ safe same-operation retry/recovery
-```
+WorldKeeper verifies the exact reviewed owner, target, authority version, impact
+and protected counts at this boundary. The authority must explicitly attest to
+shared-data preservation. Missing or inconsistent proof cannot release cleanup.
+Both recovery paths pass the owner, typed target and deterministic purge ID.
+Keep the digest stable across retries and process restarts.
 
-Targets:
+## Delivery sequence
 
-- one durable graph object;
-- one whole World/KnowledgeSpace.
+1. Review the coordinator and exports in #21. The base package remains
+   transport-neutral and owns no persistence, UI or deletion SQL.
+2. Review [DungeonMind #340](https://github.com/Drakosfire/DungeonMind/pull/340)
+   as the only durable authority. It owns locked revalidation, physical deletion,
+   identity fences and the atomic receipt. Hold the superseded PDF-only
+   proposal #339. Never apply both 0026 migrations.
+3. Recheck [WorldKeeper #22](https://github.com/Drakosfire/WorldKeeper/pull/22)
+   against the accepted coordinator and Core revisions. Keep a single adapter,
+   `DungeonMindPurgeAuthority`. Verify the joined tests against disposable
+   PostgreSQL with pgvector. Confirm the adapter imports from the intended ref.
+4. Buddy must authenticate the owner and lock the exclusive World binding and
+   application inventory. Preserve the exact request and both previews. After
+   explicit confirmation, persist the write fence before invoking the authority.
+   Resume idempotent local cleanup only after verifying the same receipt. Hold
+   the fence through uncertainty. Verify failure recovery and cache invalidation
+   on disposable fixtures before enabling any product route.
 
-## Invariant
+## Verification and coordination
 
-WorldKeeper coordinates exact reviewed deletion meaning but never becomes the
-durable deletion authority.
+The coordinator tests cover exact target binding, count changes, blocked
+references, shared-data protection, replay, partial results, lost responses
+and read-only recovery. The package tests guard the transport and persistence
+boundary. The adapter and PostgreSQL evidence belong to their respective PRs.
+No Buddy UI, local session or Adventure deletion belongs in this change.
 
-A successful result must prove:
+Report exact heads and remaining gates in
+[DungeonOverMind #119](https://github.com/Drakosfire/DungeonOverMind/issues/119)
+for Buddy delivery thread `01a266c5-5021-7830-849b-011de1966225`.
 
-```text
-exact owner
-exact target
-exact reviewed authority version
-deleted == reviewed owner-owned affected counts
-protected shared data unchanged
-no remaining owner-owned work
-```
+## Write scope
 
-A partial result is not success. It must prove:
-
-```text
-deleted + remaining == reviewed affected counts
-protected shared data unchanged
-same deterministic purge_id remains retry-safe
-```
-
-## API lease
-
-Create/export:
-
-```text
-GraphObjectPurgeTarget
-WorldPurgeTarget
-PurgeCounts
-PurgeBlocker
-PurgePreviewRequest
-PurgeAuthorityPreview
-PurgePreview
-PurgeCommand
-PurgeAuthorityResult
-VerifiedPurgeResult
-OwnerScopedPurgeAuthority
-WorldPurgeService
-OwnerScopedPurgeCoordinator
-
-PurgeAuthorityUnavailable
-PurgeVersionConflict
-PurgeAuthorityIntegrityFailure
-PurgeConfirmationMismatch
-PurgeBlocked
-PurgePartialFailure
-PurgeOutcomeUnknown
-```
-
-Canonical contract:
-`Docs/Contracts/CONTRACT-owner-scoped-permanent-purge-v1.md`.
-
-## Write lease
-
-```text
-src/worldkeeper/application/purge.py
-src/worldkeeper/application/__init__.py
-src/worldkeeper/__init__.py
-tests/test_owner_scoped_purge.py
-tests/test_package_boundary.py
-Docs/Contracts/CONTRACT-owner-scoped-permanent-purge-v1.md
-Docs/Plans/HANDOFF-WK-owner-scoped-permanent-purge.md
-```
-
-A small README pointer may be added if useful.
-
-## Explicit exclusions
-
-Do not add:
-
-- HTTP or FastAPI;
-- WorldKeeper persistence/migrations;
-- a WorldKeeper purge recovery database;
-- direct SQL/database deletion;
-- a fake production DungeonMind adapter;
-- Buddy UI or local/application-state deletion;
-- source Adventure/session deletion;
-- identity merge/reconciliation;
-- automatic graph ownership inference in WorldKeeper;
-- user or live World fixtures.
-
-## Durable-authority prerequisite
-
-Production integration requires DungeonMind to implement
-`OwnerScopedPurgeAuthority` semantics:
-
-- exact owner/target/version preview;
-- owner-owned affected counts;
-- protected shared counts;
-- shared-reference blockers;
-- physical durable deletion;
-- idempotent `purge_id`;
-- durable partial-progress/terminal recovery;
-- proof that protected shared data survived.
-
-If DungeonMind cannot provide those semantics without a new durable contract,
-return the requirement to DungeonOverMind rather than adding persistence here.
-
-## Verification
-
-Use only disposable fake authorities.
-
-Required proof:
-
-- graph-object preview;
-- whole-World preview/commit;
-- exact confirmation/version binding;
-- shared-reference blocker;
-- protected shared data;
-- exact affected-count verification;
-- stale-version refusal;
-- safe replay;
-- partial result + same-preview completion;
-- read-only recovery of partial state;
-- lost-response terminal recovery;
-- unknown-outcome classification;
-- malformed authority witness refusal;
-- no transport/persistence/DungeonMind import in purge module.
-
-## Delivery
-
-Implementation completes by opening one WorldKeeper PR. Merge remains separately
-authorized.
-
-Cross-owner blocker/contract must be reported to DungeonOverMind and delivery
-status returned to the Buddy thread.
+- `src/worldkeeper/application/purge.py`
+- `src/worldkeeper/application/__init__.py`
+- `src/worldkeeper/__init__.py`
+- `tests/test_owner_scoped_purge.py`
+- `tests/test_package_boundary.py`
+- `Docs/Contracts/CONTRACT-owner-scoped-permanent-purge-v1.md`
+- `Docs/Plans/HANDOFF-WK-owner-scoped-permanent-purge.md`

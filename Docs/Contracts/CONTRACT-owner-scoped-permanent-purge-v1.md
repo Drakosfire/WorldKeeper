@@ -1,233 +1,116 @@
-# Contract — Owner-scoped permanent purge v1
+# Owner-scoped permanent purge v1
 
-**Status:** IMPLEMENTED FOR REVIEW — transport-neutral boundary only  
-**Owner:** WorldKeeper  
-**Durable authority:** DungeonMind prerequisite not yet implemented  
-**Product client:** DungeonBuddy owns UI, local/application-state deletion, and user confirmation presentation
-
-## Purpose
-
-Coordinate confirmed permanent deletion of durable World knowledge without making
-WorldKeeper a second durable authority.
-
-Two targets are supported:
-
-- one durable graph object inside one World/KnowledgeSpace;
-- one whole World/KnowledgeSpace.
-
-WorldKeeper does not decide graph ownership, discover shared-data dependencies,
-delete database rows, or maintain a purge recovery ledger. The injected durable
-purge authority owns those responsibilities.
+WorldKeeper binds a confirmed action to one owner, one target and the exact
+impact a person reviewed. DungeonMind determines durable eligibility and
+performs deletion. Buddy owns the authenticated interaction, the exclusive World
+binding and local cleanup. [OverMind #119](https://github.com/Drakosfire/DungeonOverMind/issues/119)
+tracks integration. This contract alone enables no destructive action.
 
 ## Public API
 
 ```python
-PurgePreviewRequest(
-    owner_id: str,
-    target: GraphObjectPurgeTarget | WorldPurgeTarget,
+from worldkeeper import (
+    NativePdfSourceRevisionPurgeTarget,
+    OwnerScopedPurgeCoordinator,
+    PurgePreviewRequest,
 )
 
-preview = WorldPurgeService.preview_purge(request)
-
-result = WorldPurgeService.commit_purge(
-    preview,
-    confirmation=preview.confirmation,
-    confirmed_by="user:...",
-)
-
-recovered = WorldPurgeService.recover_purge(
-    preview,
-    confirmation=preview.confirmation,
-)
+service = OwnerScopedPurgeCoordinator(authority)
+target = NativePdfSourceRevisionPurgeTarget(bound_space_id, source_revision_id)
+preview = service.preview_purge(PurgePreviewRequest(owner_subject, target))
 ```
 
-Concrete coordinator:
+| Public target | Identity in the bound native World |
+| --- | --- |
+| `GraphObjectPurgeTarget(space_id, durable_object_id)` | One published entity or assertion. The native request binds its kind. |
+| `NativePdfSourceRevisionPurgeTarget(space_id, source_revision_id)` | One active public, unwithdrawn PDF revision. The native request also binds the content SHA-256. |
+| `WorldPurgeTarget(space_id)` | The entire authorized native space. |
+
+Unsupported targets fail before preview. Only an explicit World target requests
+whole-World deletion. A PDF content digest verifies bytes. It must never select
+rows for deletion. Other uploads with identical bytes must survive. Source
+withdrawal cannot prove deletion.
+
+## Review and confirmation
+
+`OwnerScopedPurgeAuthority.preview_purge(request)` returns `PurgeAuthorityPreview`.
+The authority resolves authorization independently. It supplies the owner,
+target, exact authority version, affected and protected counts and a tuple of
+blockers with distinct codes. Each blocker has a positive integer count. Any
+blocker prevents both commit and recovery of that preview.
+
+`PurgeCounts` has nine nonnegative integer dimensions. They are `objects`,
+`assertions`, `evidence_refs`, `source_records`, `source_bytes`, `citations`,
+`publications`, `revisions` and `receipts`. Dimensions may overlap. For example,
+publication receipts are a subset of receipts. Show each dimension separately.
+A refusal can have zero affected counts and still be unsafe.
+
+For a PDF, check graph evidence across history, assertion and alias citations,
+derived sources, dependent revisions, publications and shared storage. Missing
+dependency inventory also blocks execution. Protected counts describe retained
+records within the authorized scope. Never expose another owner's inventory.
+
+The canonical v1 preview digest covers the schema, owner, typed target,
+authority version, both count sets and ordered blockers. WorldKeeper derives
+`purge_id` and `confirmation` deterministically. This binds the review to the
+exact impact. Anyone holding the preview can derive those values. The host
+must separately authenticate the actor, obtain explicit consent and persist
+the original request, both previews and a durable operation fence.
+
+Only after that review and fence may the host issue the command.
 
 ```python
-OwnerScopedPurgeCoordinator(authority: OwnerScopedPurgeAuthority)
-```
-
-## Preview contract
-
-The durable authority returns one exact owner-scoped witness:
-
-```text
-owner_id
-target
-authority_version
-affected counts
-protected-shared counts
-blockers
-```
-
-Affected/protected counts cover:
-
-```text
-objects
-assertions
-evidence refs
-source records
-revisions
-receipts
-```
-
-WorldKeeper hashes that exact witness into:
-
-```text
-purge_id
-confirmation
-```
-
-The confirmation therefore changes if owner, target, exact authority version,
-affected counts, protected-shared counts, or blockers change.
-
-## Shared-data protection
-
-`affected` means records the durable authority says are owned by the requested
-owner and eligible for removal.
-
-`protected_shared` means non-owned/shared records the purge must preserve.
-
-A nonzero protected-shared count does not itself block an otherwise safe purge.
-The durable authority must return `shared_data_preserved=True` in the terminal
-witness and the counts must match the preview.
-
-Unsafe references are represented as blockers, for example:
-
-```text
-PurgeBlocker(
-  code="shared_reference",
-  count=2,
-  detail="non-owned assertions still reference this object",
+result = service.commit_purge(
+    stored_preview,
+    confirmation=echoed_confirmation,
+    confirmed_by=authenticated_owner_subject,
 )
 ```
 
-Any blocker prevents WorldKeeper from sending a commit command.
+A mismatched confirmation raises `PurgeConfirmationMismatch`. The coordinator
+submits the owner, target, purge ID, expected authority version, preview digest
+and confirmer. The durable authority must recheck all inputs and dependencies
+under lock. A stale uncommitted request requires a fresh review. Never
+silently substitute a different revision, operation ID or preview.
 
-## Exact-version confirmation
+## Recovery and proof
 
-The commit command contains:
-
-```text
-purge_id
-owner_id
-target
-expected_authority_version
-expected_preview_digest
-confirmed_by
-```
-
-A changed durable authority version must fail closed with
-`PurgeVersionConflict`; the caller must obtain a fresh preview.
-
-WorldKeeper never silently re-previews or confirms changed meaning.
-
-## Retry and recovery
-
-The same exact preview always produces the same `purge_id`. Retrying the same
-confirmed preview therefore addresses the same durable purge operation.
-
-The durable authority owns idempotency and recovery:
+The durable port implements `commit_purge(command)` and
+`recover_purge(owner_id, target, purge_id)`. The latter is read-only. Explicit
+recovery and automatic recovery after `PurgeAuthorityUnavailable` use the same
+owner, target and operation. WorldKeeper stores no recovery ledger.
 
 ```python
-commit_purge(command) -> PurgeAuthorityResult
-recover_purge(owner_id, purge_id) -> PurgeAuthorityResult | None
+result = service.recover_purge(stored_preview, confirmation=echoed_confirmation)
 ```
 
-WorldKeeper owns no persistent purge ledger.
+Every result must match the original purge ID, owner, target and prior version.
+It must supply a nonblank resulting version, identical protected counts and
+the explicit keyword argument `shared_data_preserved=True`. Omitted proof,
+false values and truthy substitutes cannot release local cleanup.
 
-If commit loses its response via `PurgeAuthorityUnavailable`, WorldKeeper probes
-`recover_purge`:
+| Outcome | Required evidence and host action |
+| --- | --- |
+| `VerifiedPurgeResult` | Deleted counts exactly match the affected counts and every remaining count is zero. Recovery sets `recovered=True`. Resume idempotent local cleanup. |
+| `PurgePartialFailure` | A nonempty remainder plus deleted counts equals the reviewed impact in every dimension. Keep the fence and retry only that same confirmed operation. |
+| `PurgeOutcomeUnknown` | No matching durable answer is available. Retain the fence, reauthenticate and probe the same receipt. |
+| `PurgeAuthorityIntegrityFailure` | A returned proof is inconsistent. Stop and investigate. |
 
-- completed result -> return `VerifiedPurgeResult(recovered=True)`;
-- partial result -> raise retry-safe `PurgePartialFailure`;
-- no durable result -> raise retry-safe `PurgeOutcomeUnknown`.
+The unified PostgreSQL authority commits deletion and its receipt atomically.
+Buddy cleanup can still fail independently. Keep the local fence through cleanup
+and invalidate stale caches, references and selections. Never infer durable
+success from a missing item in the library.
 
-A partial result must partition the exact reviewed owner-owned impact:
+## Integration and verification
 
-```text
-deleted + remaining == preview.affected
-```
+The [guarded adapter in WorldKeeper #22](https://github.com/Drakosfire/WorldKeeper/pull/22)
+and [DungeonMind #340](https://github.com/Drakosfire/DungeonMind/pull/340) supply
+the production integration under review. Use only the unified authority and
+its migration. Keep the feature disabled until compatible versions, migrated
+readers, an exclusive owner guard, complete dependency inventories, explicit
+consent, a durable write fence and cleanup recovery have been proven together.
 
-Retrying the same confirmed preview is the only authorized resume operation.
-
-A completed result must report:
-
-```text
-deleted == preview.affected
-remaining == zero
-protected_shared == preview.protected_shared
-shared_data_preserved == true
-```
-
-Any mismatch is `PurgeAuthorityIntegrityFailure`.
-
-## Ownership boundary
-
-### DungeonBuddy
-
-Owns:
-
-- destructive-action UI;
-- display names and human-readable consequences;
-- local/application-state deletion;
-- current-session / pending-edit product guards;
-- collecting explicit user confirmation;
-- refreshing local inventories after a verified durable result.
-
-Buddy must not infer durable graph purge success from local deletion.
-
-### WorldKeeper
-
-Owns:
-
-- owner-scoped purge request shape;
-- immutable preview binding;
-- deterministic purge identity/confirmation;
-- exact-version commit coordination;
-- shared-protection/blocker propagation;
-- retry/recovery coordination;
-- result integrity verification.
-
-### DungeonMind
-
-Must own the future production implementation of
-`OwnerScopedPurgeAuthority`:
-
-- ownership calculation;
-- affected/protected counts;
-- shared-reference blockers;
-- durable exact version;
-- physical durable deletion;
-- atomicity or durable partial-progress state;
-- idempotency;
-- recovery;
-- final proof that protected shared data survived.
-
-## Current blocker
-
-No accepted DungeonMind owner-scoped purge authority was found at implementation
-time.
-
-Therefore this WorldKeeper slice intentionally does **not** add a DungeonMind
-adapter. Production graph-object/World purge remains blocked until DungeonMind
-implements the durable authority contract.
-
-## Verification boundary
-
-Tests use only disposable in-memory fake authorities. They prove:
-
-- graph-object and World previews;
-- owner/version/count binding;
-- shared-data blockers;
-- protected-shared preservation;
-- stale-version refusal;
-- exact confirmation;
-- safe replay;
-- partial-progress recovery/retry;
-- lost-response recovery;
-- unknown-outcome classification;
-- malformed authority witness refusal;
-- no DungeonMind/transport/persistence imports in the WorldKeeper purge module.
-
-No user or live World data is read or deleted by this slice.
+Run `tests/test_owner_scoped_purge.py` and `tests/test_package_boundary.py`
+against disposable fakes. Exercise the real adapter with Core's
+`tests/integration/test_worldkeeper_confirmed_deletion.py` only against a fresh
+disposable PostgreSQL database. No live or user World may serve as a fixture.
