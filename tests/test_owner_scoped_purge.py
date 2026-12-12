@@ -43,6 +43,7 @@ class FakePurgeAuthority:
         self.results: dict[str, PurgeAuthorityResult] = {}
         self.scope_mismatch = False
         self.force_stale = False
+        self.recovery_unavailable = False
 
     def preview_purge(self, request: PurgePreviewRequest) -> PurgeAuthorityPreview:
         self.preview_calls += 1
@@ -100,6 +101,8 @@ class FakePurgeAuthority:
 
     def recover_purge(self, owner_id: str, purge_id: str):
         self.recover_calls += 1
+        if self.recovery_unavailable:
+            raise PurgeAuthorityUnavailable("recovery probe unavailable")
         result = self.results.get(purge_id)
         if result is not None and result.owner_id != owner_id:
             return None
@@ -294,6 +297,23 @@ def test_unknown_outcome_is_retry_safe_and_worldkeeper_keeps_no_recovery_ledger(
         affected=PurgeCounts(objects=1),
         mode="unknown",
     )
+    service = OwnerScopedPurgeCoordinator(authority)
+    preview = service.preview_purge(object_request())
+
+    with pytest.raises(PurgeOutcomeUnknown) as error:
+        service.commit_purge(preview, preview.confirmation, confirmed_by="user:alice")
+    assert error.value.retry_safe is True
+    assert error.value.purge_id == preview.purge_id
+    assert authority.recover_calls == 1
+
+
+
+def test_unavailable_recovery_probe_is_classified_as_retry_safe_unknown() -> None:
+    authority = FakePurgeAuthority(
+        affected=PurgeCounts(objects=1),
+        mode="unknown",
+    )
+    authority.recovery_unavailable = True
     service = OwnerScopedPurgeCoordinator(authority)
     preview = service.preview_purge(object_request())
 
