@@ -6,7 +6,11 @@ from typing import Any
 
 import pytest
 from dungeonmind.domain.canonical import canonical_sha256
-from dungeonmind.domain.errors import DungeonMindError, PersistenceIntegrityError
+from dungeonmind.domain.errors import (
+    DungeonMindError,
+    PersistenceIntegrityError,
+    PersistenceUnavailableError,
+)
 
 from worldkeeper import (
     GraphObjectPurgeTarget,
@@ -116,6 +120,7 @@ class Fixture:
         self.commits = 0
         self.saved: dict[str, Any] | None = None
         self.lost_response = False
+        self.confirm_error: Exception | None = None
         self.read_error: Exception | None = None
         self.hidden = False
         self.refusal = None
@@ -130,6 +135,8 @@ class Fixture:
         self.calls.append("confirm")
         assert confirmed is True
         assert preview_sha256 == seal(request, impact(request))["preview_sha256"]
+        if self.confirm_error:
+            raise self.confirm_error
         if self.refusal:
             raise Refused(details={"reason": self.refusal, "blockers": {self.refusal: 1}})
         if self.saved is None:
@@ -375,13 +382,19 @@ def test_changed_native_authority_never_auto_reprepares(reason):
     assert native.commits == 0
 
 
-@pytest.mark.parametrize("failure", ["lost_response", "missing", "read_error", "guard"])
+@pytest.mark.parametrize(
+    "failure", ["lost_response", "missing", "read_error", "timeout", "storage"]
+)
 def test_unknown_outcome_and_recovery_after_restart_without_a_new_write(failure):
     native = Fixture()
     service, port, preview = prepare(native, "world")
     native.lost_response = failure == "lost_response"
     native.hidden = failure == "missing"
-    native.read_error = {"read_error": ConnectionError(), "guard": Refused()}.get(failure)
+    native.read_error = {
+        "read_error": ConnectionError(),
+        "timeout": TimeoutError(),
+        "storage": PersistenceUnavailableError(),
+    }.get(failure)
     if failure == "lost_response":
         assert service.commit_purge(preview, preview.confirmation, OWNER).recovered
     else:
@@ -394,6 +407,163 @@ def test_unknown_outcome_and_recovery_after_restart_without_a_new_write(failure)
     restarted = OwnerScopedPurgeCoordinator(adapter(native, intent("world"), port.native_preview))
     assert restarted.recover_purge(preview, preview.confirmation).recovered
     assert native.calls.count("confirm") == 1
+
+
+@pytest.mark.parametrize("outage", [None, ConnectionError()])
+@pytest.mark.parametrize("child", ["rev:child", "rev:different"])
+def test_automatic_recovery_checks_the_acknowledged_child(outage, child):
+    native = Fixture()
+    service, port, preview = prepare(native)
+
+    def interrupted_read(**_):
+        native.calls.append("receipt")
+        if native.calls.count("receipt") == 1:
+            if outage is not None:
+                raise outage
+            return None
+        assert native.saved is not None
+        return {**native.saved, "result_revision_id": child}
+
+    native.receipt = interrupted_read
+    if child == "rev:child":
+        result = service.commit_purge(preview, preview.confirmation, OWNER)
+        assert result.recovered and result.authority_version_after == child
+        assert port.native_receipt == native.saved
+    else:
+        with pytest.raises(PurgeAuthorityIntegrityFailure):
+            service.commit_purge(preview, preview.confirmation, OWNER)
+        assert port.native_receipt is None
+    assert native.calls == ["preview", "confirm", "receipt", "receipt"]
+
+
+def test_retries_cannot_replace_the_first_acknowledgement():
+    native = Fixture()
+    service, port, preview = prepare(native, "assertion")
+    native.hidden = True
+    with pytest.raises(PurgeOutcomeUnknown):
+        service.commit_purge(preview, preview.confirmation, OWNER)
+    assert port.native_receipt is None and native.saved is not None
+    native.hidden = False
+    native.saved["result_revision_id"] = "rev:changed"
+    with pytest.raises(PurgeVersionConflict):
+        service.preview_purge(query(intent("assertion")))
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        service.recover_purge(preview, preview.confirmation)
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        service.commit_purge(preview, preview.confirmation, OWNER)
+    assert port.native_receipt is None
+    native.saved["result_revision_id"] = "rev:child"
+    assert service.recover_purge(preview, preview.confirmation).recovered
+    native.saved["result_revision_id"] = "rev:another"
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        service.recover_purge(preview, preview.confirmation)
+    assert native.commits == 1 and port.native_receipt is None
+
+
+def test_trusted_journal_preserves_acknowledgement_across_adapter_restart():
+    native = Fixture()
+    _, initial, preview = prepare(native)
+    journal = {}
+
+    def pin(purge_id, digest):
+        if not journal:
+            assert native.calls == ["preview", "confirm"]
+        return journal.setdefault(purge_id, digest)
+
+    def reopen():
+        return DungeonMindPurgeAuthority(
+            authority=native,
+            actor_subject=OWNER,
+            request=intent(),
+            native_preview=initial.native_preview,
+            pin_receipt_sha256=pin,
+        )
+
+    port = reopen()
+    native.read_error = ConnectionError()
+    with pytest.raises(PurgeOutcomeUnknown):
+        OwnerScopedPurgeCoordinator(port).commit_purge(preview, preview.confirmation, OWNER)
+    assert native.saved is not None and port.native_receipt is None
+    assert journal == {preview.purge_id: canonical_sha256(native.saved)}
+    native.read_error = None
+    native.saved["result_revision_id"] = "rev:different"
+    resumed = reopen()
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        OwnerScopedPurgeCoordinator(resumed).recover_purge(preview, preview.confirmation)
+    assert resumed.native_receipt is None
+    native.saved["result_revision_id"] = "rev:child"
+    recovered = OwnerScopedPurgeCoordinator(reopen()).recover_purge(preview, preview.confirmation)
+    assert recovered.recovered and recovered.authority_version_after == "rev:child"
+    assert native.calls.count("confirm") == 1
+
+
+@pytest.mark.parametrize("failure", [None, PermissionError()])
+def test_host_journal_failure_withholds_the_receipt(failure):
+    native = Fixture()
+    _, initial, preview = prepare(native)
+
+    def pin(_purge_id, _digest):
+        if failure is not None:
+            raise failure
+        return "malformed"
+
+    port = DungeonMindPurgeAuthority(
+        authority=native,
+        actor_subject=OWNER,
+        request=intent(),
+        native_preview=initial.native_preview,
+        pin_receipt_sha256=pin,
+    )
+    service = OwnerScopedPurgeCoordinator(port)
+    error = PermissionError if failure else PurgeAuthorityIntegrityFailure
+    with pytest.raises(error):
+        service.commit_purge(preview, preview.confirmation, OWNER)
+    assert native.calls == ["preview", "confirm"]
+    with pytest.raises(error):
+        service.recover_purge(preview, preview.confirmation)
+    assert native.calls == ["preview", "confirm", "receipt"]
+    assert port.native_receipt is None
+
+
+@pytest.mark.parametrize("phase", ["confirm", "receipt"])
+@pytest.mark.parametrize(
+    "failure",
+    [PermissionError(), Refused(details={"reason": "unavailable"}), RuntimeError("guard denied")],
+)
+def test_guard_denial_is_never_retried_or_replaced_by_a_success(phase, failure):
+    native = Fixture()
+    service, port, preview = prepare(native)
+    if phase == "confirm":
+        native.confirm_error = failure
+    else:
+        native.read_error = failure
+    with pytest.raises(type(failure)) as err:
+        service.commit_purge(preview, preview.confirmation, OWNER)
+    assert err.value is failure and port.native_receipt is None
+    assert native.calls == ["preview", "confirm"] + (["receipt"] if phase == "receipt" else [])
+
+
+def test_integrity_failure_from_confirm_never_falls_back_to_a_receipt():
+    native = Fixture()
+    service, port, preview = prepare(native)
+    service.commit_purge(preview, preview.confirmation, OWNER)
+    native.confirm_error = PersistenceIntegrityError()
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        service.commit_purge(preview, preview.confirmation, OWNER)
+    assert native.calls == ["preview", "confirm", "receipt", "confirm"]
+    assert port.native_receipt is None
+
+
+def test_conflicting_operation_on_receipt_read_is_an_integrity_failure():
+    native = Fixture()
+    service, port, preview = prepare(native)
+    native.read_error = Refused(details={"reason": "operation_conflict"})
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        service.commit_purge(preview, preview.confirmation, OWNER)
+    assert native.calls == ["preview", "confirm", "receipt"]
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        service.recover_purge(preview, preview.confirmation)
+    assert native.commits == 1 and port.native_receipt is None
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from inspect import Parameter, signature
 from types import SimpleNamespace
 
 import pytest
@@ -451,12 +452,15 @@ def test_blocker_count_requires_a_positive_integer(invalid) -> None:
         PurgeBlocker("shared_source_bytes", invalid)
 
 
-def test_unknown_target_cannot_alias_a_world() -> None:
+@pytest.mark.parametrize(
+    "target", [SimpleNamespace(space_id="space:w"), {"space_id": "space:w"}, None]
+)
+def test_unknown_target_cannot_alias_a_world(target) -> None:
     with pytest.raises(ValueError, match="unsupported purge target"):
-        PurgePreviewRequest("owner:alice", SimpleNamespace(space_id="space:w"))
+        PurgePreviewRequest("owner:alice", target)
 
 
-def test_preview_requires_a_version_and_immutable_unique_blockers() -> None:
+def test_preview_requires_a_version_and_immutable_unique_blockers(monkeypatch) -> None:
     authority = FakePurgeAuthority(affected=PurgeCounts())
     service = OwnerScopedPurgeCoordinator(authority)
     authority.version = " "
@@ -465,7 +469,7 @@ def test_preview_requires_a_version_and_immutable_unique_blockers() -> None:
     authority.version = "version:1"
     blocker = PurgeBlocker("graph_evidence", 1)
     for bad in ([blocker], (blocker, blocker), (None,)):
-        authority.blockers = bad
+        monkeypatch.setattr(authority, "blockers", bad)
         with pytest.raises(PurgeAuthorityIntegrityFailure, match="blocker"):
             service.preview_purge(pdf_request())
 
@@ -501,14 +505,6 @@ def test_malformed_recovered_pdf_proof_cannot_release_cleanup(changes, monkeypat
 
 
 def test_authority_must_explicitly_attest_shared_data_survived() -> None:
-    with pytest.raises(TypeError, match="shared_data_preserved"):
-        PurgeAuthorityResult(
-            purge_id="purge:fixture",
-            owner_id="owner:alice",
-            target=pdf_request().target,
-            status="completed",
-            authority_version_before="v1",
-            authority_version_after="v2",
-            deleted=PurgeCounts(source_records=1),
-            protected_shared=PurgeCounts(),
-        )
+    proof = signature(PurgeAuthorityResult).parameters["shared_data_preserved"]
+    assert proof.kind is Parameter.KEYWORD_ONLY
+    assert proof.default is Parameter.empty

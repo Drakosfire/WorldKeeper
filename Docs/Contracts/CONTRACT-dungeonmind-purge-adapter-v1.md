@@ -21,6 +21,7 @@ adapter = DungeonMindPurgeAuthority(
     actor_subject=session_subject,
     request=native_request,
     native_preview=stored_native_preview,  # None for a fresh preview
+    pin_receipt_sha256=buddy_journal.pin_receipt_sha256,
 )
 service = OwnerScopedPurgeCoordinator(adapter)
 ```
@@ -75,14 +76,30 @@ owner reviewed. It never selects rows to delete.
 
 ## Recovery
 
+The adapter remembers the canonical SHA-256 of the first valid native response
+before checking the independently stored receipt. Every later acknowledgement
+and receipt on that instance must match, including the graph child revision.
+Only an independent receipt read can populate `native_receipt`. A confirmation
+response or journal digest alone never permits cleanup.
+
+For recovery across restarts, supply the same trusted Buddy journal callback on
+each adapter. Without it, the comparison lasts only for the adapter's lifetime.
+The callback `pin_receipt_sha256(purge_id, digest)` runs synchronously on the
+first validated confirmation response or, after a lost response, the first valid
+receipt. Within the authenticated owner's existing fenced operation, atomically
+store the digest if absent and return the original stored digest. Never overwrite
+it or use a digest supplied by a client. A journal failure must stop cleanup and
+leave the fence intact. WorldKeeper owns no durable state.
+
 After an interrupted call, reauthenticate and rebuild the adapter from the
 journal. Call `service.recover_purge(stored_preview, echoed_confirmation)`.
-This reads only the receipt. DungeonMind commits atomically. Buddy's separate
+This only reads DungeonMind's receipt. DungeonMind commits atomically. Buddy's separate
 cleanup can fail after that commit and must resume from this verified result.
 
 A missing or unavailable receipt can yield `PurgeOutcomeUnknown`. Retain the
 freeze and retry only the same confirmed operation under an active owner guard.
-A recovery-only guard cannot start a new write. Treat conflicting or corrupt
-evidence as a stop for investigation. A stale uncommitted proposal requires a
-fresh review. Never substitute the latest graph head or a fresh operation ID
-while an earlier outcome is unresolved.
+A recovery-only guard cannot start a new native write. A guard denial stops the
+attempt. Conflicting receipts or corrupt evidence raise
+`PurgeAuthorityIntegrityFailure` and require investigation. A stale uncommitted
+proposal requires a fresh review. Never substitute the latest graph head or a
+fresh operation ID while an earlier outcome is unresolved.

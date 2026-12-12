@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from copy import deepcopy
 from typing import Any, Protocol
 from uuid import UUID
 
 from dungeonmind.domain.canonical import canonical_sha256
-from dungeonmind.domain.errors import DungeonMindError, PersistenceIntegrityError
-from pydantic import ValidationError
+from dungeonmind.domain.errors import (
+    DungeonMindError,
+    PersistenceIntegrityError,
+    PersistenceUnavailableError,
+)
 
 from worldkeeper.application.purge import (
     GraphObjectPurgeTarget,
@@ -280,6 +284,8 @@ class DungeonMindPurgeAuthority:
 
     Retain native_preview in the caller's private journal, alongside the reviewed
     PurgePreview. Supply the stored value to resume safely after a lost response.
+    The trusted host's pin_receipt_sha256(purge_id, digest) must atomically
+    return the first digest recorded for this operation, never replace it.
     """
 
     def __init__(
@@ -289,6 +295,7 @@ class DungeonMindPurgeAuthority:
         actor_subject: str,
         request: _Wire,
         native_preview: _Wire | None = None,
+        pin_receipt_sha256: Callable[[str, str], str] | None = None,
     ) -> None:
         self._authority = authority
         self._request = _request(request, actor_subject)
@@ -301,6 +308,8 @@ class DungeonMindPurgeAuthority:
         else:
             self._target = GraphObjectPurgeTarget(space, self._request["target_id"])
         self._reviewed = self._validate(native_preview) if native_preview is not None else None
+        self._pin_receipt_sha256 = pin_receipt_sha256
+        self._expected_receipt_sha256: str | None = None
         self._receipt: _Wire | None = None
 
     @property
@@ -309,6 +318,7 @@ class DungeonMindPurgeAuthority:
 
     @property
     def native_receipt(self) -> _Wire | None:
+        """Only an independently read, matching receipt can authorize cleanup."""
         return deepcopy(self._receipt)
 
     def _validate(self, raw: _Wire) -> _Wire:
@@ -332,6 +342,8 @@ class DungeonMindPurgeAuthority:
     def preview_purge(self, request: PurgePreviewRequest) -> PurgeAuthorityPreview:
         if request.owner_id != self._actor or request.target != self._target:
             raise PermissionError("purge scope differs from the authenticated request")
+        if self._expected_receipt_sha256 is not None:
+            raise PurgeVersionConflict("recover the acknowledged operation")
         self._reviewed = self._receipt = None
         try:
             raw = self._authority.preview(request=self._request.copy())
@@ -384,24 +396,22 @@ class DungeonMindPurgeAuthority:
                 purge_id=command.purge_id,
                 confirmed=True,
             )
-        except ValidationError:
-            raise
-        except Exception as exc:
+        except PersistenceIntegrityError as exc:
+            raise PurgeAuthorityIntegrityFailure("corrupt native purge evidence") from exc
+        except (ConnectionError, TimeoutError, PersistenceUnavailableError) as exc:
+            raise PurgeAuthorityUnavailable("check the same purge receipt") from exc
+        except DungeonMindError as exc:
             reason = _refusal(exc)
             if reason in _CONFLICTS:
                 raise PurgeVersionConflict(reason) from exc
             if blockers := _blockers(exc):
                 raise PurgeBlocked(blockers) from exc
-            if reason:
-                raise
-            raise PurgeAuthorityUnavailable("check the same purge receipt") from exc
+            raise
 
-        result = _verify_receipt(raw, reviewed, command.purge_id)
+        self._verify_and_bind(raw, reviewed, command.purge_id)
         stored = self._read(reviewed, command.purge_id)
         if stored is None:
             raise PurgeAuthorityUnavailable("missing durable purge receipt")
-        if result != stored:
-            raise PurgeAuthorityIntegrityFailure("purge result differs from durable receipt")
         return self._result(stored)
 
     def recover_purge(
@@ -420,9 +430,29 @@ class DungeonMindPurgeAuthority:
             )
         except PersistenceIntegrityError as exc:
             raise PurgeAuthorityIntegrityFailure("corrupt durable purge receipt") from exc
-        except Exception as exc:
+        except (ConnectionError, TimeoutError, PersistenceUnavailableError) as exc:
             raise PurgeAuthorityUnavailable("purge receipt unavailable") from exc
-        return None if raw is None else _verify_receipt(raw, reviewed, purge_id)
+        except DungeonMindError as exc:
+            if _refusal(exc) == "operation_conflict":
+                raise PurgeAuthorityIntegrityFailure("conflicting durable purge receipt") from exc
+            raise
+        return None if raw is None else self._verify_and_bind(raw, reviewed, purge_id)
+
+    def _verify_and_bind(self, raw: _Wire, reviewed: _Wire, purge_id: str) -> _Wire:
+        # A graph child is allocated during confirmation. Even a valid-looking
+        # second receipt must agree with the first child we observed.
+        receipt = _verify_receipt(raw, reviewed, purge_id)
+        digest = canonical_sha256(receipt)
+        if self._expected_receipt_sha256 is None:
+            self._expected_receipt_sha256 = digest
+        elif self._expected_receipt_sha256 != digest:
+            raise PurgeAuthorityIntegrityFailure("native purge receipt changed")
+        if self._pin_receipt_sha256 is not None:
+            pinned = self._pin_receipt_sha256(purge_id, digest)
+            if not _digest(pinned) or pinned != digest:
+                raise PurgeAuthorityIntegrityFailure("purge receipt conflicts with host journal")
+            self._pin_receipt_sha256 = None
+        return receipt
 
     def _result(self, receipt: _Wire) -> PurgeAuthorityResult:
         self._receipt = receipt
