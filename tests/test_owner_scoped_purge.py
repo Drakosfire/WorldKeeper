@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from types import SimpleNamespace
+
 import pytest
 
 from worldkeeper.application import (
     GraphObjectPurgeTarget,
+    NativePdfSourceRevisionPurgeTarget,
     OwnerScopedPurgeCoordinator,
     PurgeAuthorityIntegrityFailure,
     PurgeAuthorityPreview,
@@ -28,12 +32,12 @@ class FakePurgeAuthority:
         self,
         *,
         affected: PurgeCounts,
-        protected: PurgeCounts = PurgeCounts(),
+        protected: PurgeCounts | None = None,
         blockers: tuple[PurgeBlocker, ...] = (),
         mode: str = "normal",
     ) -> None:
         self.affected = affected
-        self.protected = protected
+        self.protected = protected if protected is not None else PurgeCounts()
         self.blockers = blockers
         self.mode = mode
         self.version = "version:1"
@@ -81,6 +85,7 @@ class FakePurgeAuthority:
                     revisions=self.affected.revisions,
                 ),
                 protected_shared=self.protected,
+                shared_data_preserved=True,
             )
             self.results[command.purge_id] = partial
             return partial
@@ -92,6 +97,7 @@ class FakePurgeAuthority:
             authority_version_before=command.expected_authority_version,
             authority_version_after="version:2",
             deleted=self.affected,
+            shared_data_preserved=True,
             protected_shared=self.protected,
         )
         self.results[command.purge_id] = completed
@@ -124,9 +130,7 @@ def world_request() -> PurgePreviewRequest:
 
 
 def test_graph_object_preview_binds_owner_target_exact_version_counts_and_confirmation() -> None:
-    authority = FakePurgeAuthority(
-        affected=PurgeCounts(objects=1, assertions=3, evidence_refs=2)
-    )
+    authority = FakePurgeAuthority(affected=PurgeCounts(objects=1, assertions=3, evidence_refs=2))
     service = OwnerScopedPurgeCoordinator(authority)
 
     first = service.preview_purge(object_request())
@@ -307,7 +311,6 @@ def test_unknown_outcome_is_retry_safe_and_worldkeeper_keeps_no_recovery_ledger(
     assert authority.recover_calls == 1
 
 
-
 def test_unavailable_recovery_probe_is_classified_as_retry_safe_unknown() -> None:
     authority = FakePurgeAuthority(
         affected=PurgeCounts(objects=1),
@@ -349,6 +352,7 @@ def test_result_cannot_hide_missing_owner_data_or_shared_data_loss() -> None:
         authority_version_after="version:2",
         deleted=PurgeCounts(objects=1, assertions=1),
         protected_shared=protected,
+        shared_data_preserved=True,
     )
     authority.results[preview.purge_id] = bad
 
@@ -368,3 +372,143 @@ def test_result_cannot_hide_missing_owner_data_or_shared_data_loss() -> None:
     )
     with pytest.raises(PurgeAuthorityIntegrityFailure, match="shared-data"):
         service.commit_purge(preview, preview.confirmation, confirmed_by="user:alice")
+
+
+def pdf_request() -> PurgePreviewRequest:
+    return PurgePreviewRequest(
+        "owner:alice", NativePdfSourceRevisionPurgeTarget("space:w", "srev:first")
+    )
+
+
+def test_pdf_confirmation_binds_exact_revision_and_count_dimensions() -> None:
+    counts = PurgeCounts(source_records=1, source_bytes=4096)
+    authority = FakePurgeAuthority(affected=counts, protected=counts)
+    service = OwnerScopedPurgeCoordinator(authority)
+    preview = service.preview_purge(pdf_request())
+    # The guarded adapter and a restored host journal must derive the same v1 identity.
+    assert (
+        preview.purge_id == "purge:5ac9c40588f7ee185f674357c35ae788d2536d070939ca350d9ead7f4a3bcb8b"
+    )
+    changes = [
+        {"owner_id": "owner:other"},
+        {"target": NativePdfSourceRevisionPurgeTarget("space:other", "srev:first")},
+        {"target": NativePdfSourceRevisionPurgeTarget("space:w", "srev:second")},
+        {"target": GraphObjectPurgeTarget("space:w", "srev:first")},
+        {"target": WorldPurgeTarget("space:w")},
+        {"authority_version": "version:2"},
+        {"protected_shared": replace(counts, source_bytes=4095)},
+        {"blockers": (PurgeBlocker("dependent_citations", 1),)},
+    ]
+    for name in ("source_bytes", "source_records", "citations", "publications", "revisions"):
+        changes.append({"affected": replace(counts, **{name: 2})})
+    for change in changes:
+        altered = replace(preview, **change)
+        with pytest.raises(PurgeConfirmationMismatch):
+            service.commit_purge(altered, preview.confirmation, "user:alice")
+        with pytest.raises(PurgeConfirmationMismatch):
+            service.recover_purge(altered, preview.confirmation)
+    assert authority.commit_calls == authority.recover_calls == 0
+
+
+def test_pdf_receipt_recovery_is_target_bound_and_never_repeats_the_write() -> None:
+    counts = PurgeCounts(source_records=1, source_bytes=4096)
+    authority = FakePurgeAuthority(affected=counts, protected=counts, mode="lost_response")
+    service = OwnerScopedPurgeCoordinator(authority)
+    preview = service.preview_purge(pdf_request())
+    result = service.commit_purge(preview, preview.confirmation, "user:alice")
+    assert result.recovered and result.target == pdf_request().target
+    assert result.deleted == result.protected_shared == counts
+    assert service.recover_purge(preview, preview.confirmation) == result
+    assert authority.commit_calls == 1
+    assert authority.recover_calls == 2
+
+
+def test_pdf_cannot_commit_or_recover_with_unresolved_dependencies() -> None:
+    blockers = tuple(
+        PurgeBlocker(code, 1)
+        for code in (
+            "graph_evidence",
+            "dependent_citations",
+            "dependent_revisions",
+            "publication_dependency",
+            "shared_source_bytes",
+        )
+    )
+    authority = FakePurgeAuthority(affected=PurgeCounts(), blockers=blockers)
+    service = OwnerScopedPurgeCoordinator(authority)
+    preview = service.preview_purge(pdf_request())
+    assert not preview.eligible and preview.blockers == blockers
+    with pytest.raises(PurgeBlocked):
+        service.commit_purge(preview, preview.confirmation, "user:alice")
+    with pytest.raises(PurgeBlocked):
+        service.recover_purge(preview, preview.confirmation)
+    assert authority.commit_calls == authority.recover_calls == 0
+
+
+@pytest.mark.parametrize("invalid", [True, 1.5, "1", 0, -1])
+def test_blocker_count_requires_a_positive_integer(invalid) -> None:
+    with pytest.raises(ValueError):
+        PurgeBlocker("shared_source_bytes", invalid)
+
+
+def test_unknown_target_cannot_alias_a_world() -> None:
+    with pytest.raises(ValueError, match="unsupported purge target"):
+        PurgePreviewRequest("owner:alice", SimpleNamespace(space_id="space:w"))
+
+
+def test_preview_requires_a_version_and_immutable_unique_blockers() -> None:
+    authority = FakePurgeAuthority(affected=PurgeCounts())
+    service = OwnerScopedPurgeCoordinator(authority)
+    authority.version = " "
+    with pytest.raises(PurgeAuthorityIntegrityFailure, match="authority version"):
+        service.preview_purge(pdf_request())
+    authority.version = "version:1"
+    blocker = PurgeBlocker("graph_evidence", 1)
+    for bad in ([blocker], (blocker, blocker), (None,)):
+        authority.blockers = bad
+        with pytest.raises(PurgeAuthorityIntegrityFailure, match="blocker"):
+            service.preview_purge(pdf_request())
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"shared_data_preserved": "false"},
+        {"shared_data_preserved": 1},
+        {"protected_shared": PurgeCounts(source_records=1)},
+        {"authority_version_after": " "},
+        {"authority_version_before": "other"},
+        {"owner_id": "owner:other"},
+        {"target": NativePdfSourceRevisionPurgeTarget("space:w", "srev:other")},
+        {"purge_id": "purge:other"},
+        {"deleted": PurgeCounts(source_records=1, source_bytes=4095)},
+        {"remaining": PurgeCounts(publications=1)},
+        {"status": "partial", "remaining": PurgeCounts(source_bytes=1)},
+        {"status": "partial", "remaining": PurgeCounts()},
+    ],
+)
+def test_malformed_recovered_pdf_proof_cannot_release_cleanup(changes, monkeypatch) -> None:
+    counts = PurgeCounts(source_records=1, source_bytes=4096)
+    authority = FakePurgeAuthority(affected=counts, protected=counts)
+    service = OwnerScopedPurgeCoordinator(authority)
+    preview = service.preview_purge(pdf_request())
+    service.commit_purge(preview, preview.confirmation, "user:alice")
+    bad = replace(authority.results[preview.purge_id], **changes)
+    monkeypatch.setattr(authority, "recover_purge", lambda *_: bad)
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        service.recover_purge(preview, preview.confirmation)
+    assert authority.commit_calls == 1
+
+
+def test_authority_must_explicitly_attest_shared_data_survived() -> None:
+    with pytest.raises(TypeError, match="shared_data_preserved"):
+        PurgeAuthorityResult(
+            purge_id="purge:fixture",
+            owner_id="owner:alice",
+            target=pdf_request().target,
+            status="completed",
+            authority_version_before="v1",
+            authority_version_after="v2",
+            deleted=PurgeCounts(source_records=1),
+            protected_shared=PurgeCounts(),
+        )

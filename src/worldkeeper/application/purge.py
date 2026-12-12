@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from typing import Literal, Protocol, TypeAlias
 
 
@@ -15,7 +15,7 @@ def _required(value: str, field: str) -> str:
 
 
 def _nonnegative(value: int, field: str) -> int:
-    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+    if type(value) is not int or value < 0:
         raise ValueError(f"{field} must be a nonnegative integer")
     return value
 
@@ -49,9 +49,7 @@ class WorldPurgeTarget:
 
 
 PurgeTarget: TypeAlias = (
-    GraphObjectPurgeTarget
-    | NativePdfSourceRevisionPurgeTarget
-    | WorldPurgeTarget
+    GraphObjectPurgeTarget | NativePdfSourceRevisionPurgeTarget | WorldPurgeTarget
 )
 
 
@@ -68,33 +66,11 @@ class PurgeCounts:
     receipts: int = 0
 
     def __post_init__(self) -> None:
-        for field in (
-            "objects",
-            "assertions",
-            "evidence_refs",
-            "source_records",
-            "source_bytes",
-            "citations",
-            "publications",
-            "revisions",
-            "receipts",
-        ):
-            _nonnegative(getattr(self, field), field)
+        for dimension in fields(self):
+            _nonnegative(getattr(self, dimension.name), dimension.name)
 
     def is_zero(self) -> bool:
-        return not any(
-            (
-                self.objects,
-                self.assertions,
-                self.evidence_refs,
-                self.source_records,
-                self.source_bytes,
-                self.citations,
-                self.publications,
-                self.revisions,
-                self.receipts,
-            )
-        )
+        return not any(_counts_payload(self).values())
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,8 +81,10 @@ class PurgeBlocker:
 
     def __post_init__(self) -> None:
         _required(self.code, "blocker code")
-        if self.count <= 0:
+        if _nonnegative(self.count, "blocker count") == 0:
             raise ValueError("blocker count must be positive")
+        if not isinstance(self.detail, str):
+            raise ValueError("blocker detail must be text")
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +94,8 @@ class PurgePreviewRequest:
 
     def __post_init__(self) -> None:
         _required(self.owner_id, "owner_id")
+        if not isinstance(self.target, PurgeTarget):
+            raise ValueError("unsupported purge target")
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,7 +145,7 @@ class PurgeAuthorityResult:
     deleted: PurgeCounts
     protected_shared: PurgeCounts
     remaining: PurgeCounts = PurgeCounts()
-    shared_data_preserved: bool = True
+    shared_data_preserved: bool = field(kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,31 +239,12 @@ class WorldPurgeService(Protocol):
 
 
 def _counts_payload(value: PurgeCounts) -> dict[str, int]:
-    return {
-        "objects": value.objects,
-        "assertions": value.assertions,
-        "evidence_refs": value.evidence_refs,
-        "source_records": value.source_records,
-        "source_bytes": value.source_bytes,
-        "citations": value.citations,
-        "publications": value.publications,
-        "revisions": value.revisions,
-        "receipts": value.receipts,
-    }
-
+    return {item.name: getattr(value, item.name) for item in fields(PurgeCounts)}
 
 
 def _add_counts(left: PurgeCounts, right: PurgeCounts) -> PurgeCounts:
     return PurgeCounts(
-        objects=left.objects + right.objects,
-        assertions=left.assertions + right.assertions,
-        evidence_refs=left.evidence_refs + right.evidence_refs,
-        source_records=left.source_records + right.source_records,
-        source_bytes=left.source_bytes + right.source_bytes,
-        citations=left.citations + right.citations,
-        publications=left.publications + right.publications,
-        revisions=left.revisions + right.revisions,
-        receipts=left.receipts + right.receipts,
+        **{name: count + getattr(right, name) for name, count in _counts_payload(left).items()}
     )
 
 
@@ -300,7 +261,9 @@ def _target_payload(target: PurgeTarget) -> dict[str, str]:
             "space_id": target.space_id,
             "source_revision_id": target.source_revision_id,
         }
-    return {"kind": "world", "space_id": target.space_id}
+    if isinstance(target, WorldPurgeTarget):
+        return {"kind": "world", "space_id": target.space_id}
+    raise ValueError("unsupported purge target")
 
 
 def _blocker_payload(value: PurgeBlocker) -> dict[str, object]:
@@ -359,15 +322,7 @@ class OwnerScopedPurgeCoordinator:
     def preview_purge(self, request: PurgePreviewRequest) -> PurgePreview:
         witness = self._authority.preview_purge(request)
         self._validate_preview_witness(request, witness)
-        payload = _preview_payload(
-            owner_id=witness.owner_id,
-            target=witness.target,
-            authority_version=witness.authority_version,
-            affected=witness.affected,
-            protected_shared=witness.protected_shared,
-            blockers=witness.blockers,
-        )
-        digest = _digest_payload(payload)
+        digest = _preview_digest(witness)
         return PurgePreview(
             owner_id=witness.owner_id,
             target=witness.target,
@@ -400,17 +355,7 @@ class OwnerScopedPurgeCoordinator:
         try:
             result = self._authority.commit_purge(command)
         except PurgeAuthorityUnavailable:
-            try:
-                recovered = self._authority.recover_purge(
-                    preview.owner_id,
-                    preview.target,
-                    preview.purge_id,
-                )
-            except PurgeAuthorityUnavailable:
-                raise PurgeOutcomeUnknown(preview.purge_id) from None
-            if recovered is None:
-                raise PurgeOutcomeUnknown(preview.purge_id) from None
-            return self._reshape_result(preview, recovered, recovered=True)
+            return self.recover_purge(preview, confirmation)
         return self._reshape_result(preview, result, recovered=False)
 
     def recover_purge(
@@ -438,9 +383,20 @@ class OwnerScopedPurgeCoordinator:
         request: PurgePreviewRequest,
         witness: PurgeAuthorityPreview,
     ) -> None:
+        if not isinstance(witness, PurgeAuthorityPreview):
+            raise PurgeAuthorityIntegrityFailure("invalid purge preview")
         if witness.owner_id != request.owner_id or witness.target != request.target:
             raise PurgeAuthorityIntegrityFailure("purge preview scope mismatch")
-        _required(witness.authority_version, "authority_version")
+        if not isinstance(witness.authority_version, str) or not witness.authority_version.strip():
+            raise PurgeAuthorityIntegrityFailure("missing preview authority version")
+        if not isinstance(witness.affected, PurgeCounts) or not isinstance(
+            witness.protected_shared, PurgeCounts
+        ):
+            raise PurgeAuthorityIntegrityFailure("invalid preview counts")
+        if not isinstance(witness.blockers, tuple) or not all(
+            isinstance(item, PurgeBlocker) for item in witness.blockers
+        ):
+            raise PurgeAuthorityIntegrityFailure("invalid purge blockers")
         seen: set[str] = set()
         for blocker in witness.blockers:
             if blocker.code in seen:
@@ -451,17 +407,13 @@ class OwnerScopedPurgeCoordinator:
     def _validate_confirmation(preview: PurgePreview, confirmation: str) -> None:
         expected_digest = _preview_digest(preview)
         expected_purge_id = f"purge:{expected_digest}"
-        expected_confirmation = hashlib.sha256(
-            f"confirm:{expected_digest}".encode()
-        ).hexdigest()
+        expected_confirmation = hashlib.sha256(f"confirm:{expected_digest}".encode()).hexdigest()
         if (
             preview.purge_id != expected_purge_id
             or preview.confirmation != expected_confirmation
             or confirmation != expected_confirmation
         ):
-            raise PurgeConfirmationMismatch(
-                "confirmation does not match exact purge preview"
-            )
+            raise PurgeConfirmationMismatch("confirmation does not match exact purge preview")
 
     @staticmethod
     def _reshape_result(
@@ -471,7 +423,8 @@ class OwnerScopedPurgeCoordinator:
         recovered: bool,
     ) -> VerifiedPurgeResult:
         if (
-            result.purge_id != preview.purge_id
+            not isinstance(result, PurgeAuthorityResult)
+            or result.purge_id != preview.purge_id
             or result.owner_id != preview.owner_id
             or result.target != preview.target
             or result.authority_version_before != preview.authority_version
@@ -479,27 +432,30 @@ class OwnerScopedPurgeCoordinator:
             raise PurgeAuthorityIntegrityFailure("purge result identity mismatch")
         if result.status not in ("completed", "partial"):
             raise PurgeAuthorityIntegrityFailure("unknown purge result status")
-        _required(result.authority_version_after, "authority_version_after")
-        if not result.shared_data_preserved:
-            raise PurgeAuthorityIntegrityFailure(
-                "shared-data preservation was not verified"
-            )
+        if (
+            not isinstance(result.authority_version_after, str)
+            or not result.authority_version_after.strip()
+        ):
+            raise PurgeAuthorityIntegrityFailure("missing result authority version")
+        if not all(
+            isinstance(value, PurgeCounts)
+            for value in (result.deleted, result.remaining, result.protected_shared)
+        ):
+            raise PurgeAuthorityIntegrityFailure("invalid purge result counts")
+        if result.shared_data_preserved is not True:
+            raise PurgeAuthorityIntegrityFailure("shared-data preservation was not verified")
         if result.protected_shared != preview.protected_shared:
             raise PurgeAuthorityIntegrityFailure("protected shared counts drifted")
         if result.status == "partial":
             if result.remaining.is_zero():
-                raise PurgeAuthorityIntegrityFailure(
-                    "partial purge reports no remaining work"
-                )
+                raise PurgeAuthorityIntegrityFailure("partial purge reports no remaining work")
             if _add_counts(result.deleted, result.remaining) != preview.affected:
                 raise PurgeAuthorityIntegrityFailure(
                     "partial purge counts do not partition reviewed impact"
                 )
             raise PurgePartialFailure(result)
         if not result.remaining.is_zero():
-            raise PurgeAuthorityIntegrityFailure(
-                "completed purge reports remaining work"
-            )
+            raise PurgeAuthorityIntegrityFailure("completed purge reports remaining work")
         if result.deleted != preview.affected:
             raise PurgeAuthorityIntegrityFailure(
                 "completed purge counts do not match reviewed impact"
@@ -509,10 +465,7 @@ class OwnerScopedPurgeCoordinator:
             owner_id=result.owner_id,
             target=result.target,
             authority_version_before=result.authority_version_before,
-            authority_version_after=_required(
-                result.authority_version_after,
-                "authority_version_after",
-            ),
+            authority_version_after=result.authority_version_after,
             deleted=result.deleted,
             protected_shared=result.protected_shared,
             recovered=recovered,

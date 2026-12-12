@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import replace
+from typing import Any
 
 import pytest
 from dungeonmind.domain.canonical import canonical_sha256
@@ -113,9 +114,9 @@ class Fixture:
     def __init__(self):
         self.calls = []
         self.commits = 0
-        self.saved = None
+        self.saved: dict[str, Any] | None = None
         self.lost_response = False
-        self.read_error = None
+        self.read_error: Exception | None = None
         self.hidden = False
         self.refusal = None
 
@@ -187,6 +188,7 @@ def test_review_then_explicit_confirm_and_independent_verified_replay(kind):
     native = Fixture()
     service, port, preview = prepare(native, kind)
     stored = port.native_preview
+    assert stored is not None
     assert stored["counts"] == impact(intent(kind))
     assert preview.authority_version == stored["preview_sha256"]
     assert preview.affected.objects == stored["counts"]["entities"]
@@ -206,13 +208,16 @@ def test_review_then_explicit_confirm_and_independent_verified_replay(kind):
     assert result.authority_version_after == (
         canonical_sha256(native.saved) if kind in {"world", "pdf_revision"} else "rev:child"
     )
-    port.native_receipt["counts"]["entities"] = 99
-    assert port.native_receipt["counts"] == native.saved["counts"]
+    receipt = port.native_receipt
+    assert receipt is not None and native.saved is not None
+    receipt["counts"]["entities"] = 99
+    assert port.native_receipt == native.saved
     restarted = OwnerScopedPurgeCoordinator(adapter(native, intent(kind), stored))
     stored["counts"]["entities"] = 99
     assert restarted.commit_purge(preview, preview.confirmation, OWNER) == result
     assert native.commits == 1
-    assert port.native_preview["counts"] == impact(intent(kind))
+    original = port.native_preview
+    assert original is not None and original["counts"] == impact(intent(kind))
 
 
 def test_only_authenticated_owner_can_issue_each_call():
@@ -292,6 +297,7 @@ def test_changed_stored_preview_never_writes(section, key, value):
     native = Fixture()
     _, port, _ = prepare(native)
     preview = port.native_preview
+    assert preview is not None
     (preview[section] if section else preview)[key] = value
     with pytest.raises(PurgeAuthorityIntegrityFailure):
         adapter(native, intent(), preview)
@@ -410,6 +416,7 @@ def test_unrelated_or_malformed_durable_receipt_never_proves_success(kind, chang
     native = Fixture()
     service, port, preview = prepare(native, kind)
     service.commit_purge(preview, preview.confirmation, OWNER)
+    assert native.saved is not None
     native.saved.update(changes)
     with pytest.raises(PurgeAuthorityIntegrityFailure):
         service.recover_purge(preview, preview.confirmation)
@@ -419,7 +426,12 @@ def test_unrelated_or_malformed_durable_receipt_never_proves_success(kind, chang
 def test_mismatched_durable_revision_withholds_success_after_write():
     native = Fixture()
     service, port, preview = prepare(native)
-    native.receipt = lambda **_: {**native.saved, "result_revision_id": "rev:wrong"}
+
+    def wrong_receipt(**_):
+        assert native.saved is not None
+        return {**native.saved, "result_revision_id": "rev:wrong"}
+
+    native.receipt = wrong_receipt
     with pytest.raises(PurgeAuthorityIntegrityFailure):
         service.commit_purge(preview, preview.confirmation, OWNER)
     assert native.commits == 1 and port.native_receipt is None
@@ -533,10 +545,10 @@ def test_pdf_bytes_are_verified_in_partial_partition_logic():
         remaining=PurgeCounts(source_bytes=preview.affected.source_bytes),
         shared_data_preserved=True,
     )
-    port.commit_purge = lambda _: partial
+    port.commit_purge = lambda command: partial
     with pytest.raises(PurgePartialFailure):
         service.commit_purge(preview, preview.confirmation, OWNER)
-    port.commit_purge = lambda _: replace(partial, remaining=PurgeCounts(source_bytes=1))
+    port.commit_purge = lambda command: replace(partial, remaining=PurgeCounts(source_bytes=1))
     with pytest.raises(PurgeAuthorityIntegrityFailure):
         service.commit_purge(preview, preview.confirmation, OWNER)
 
