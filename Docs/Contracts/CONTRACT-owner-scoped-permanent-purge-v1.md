@@ -1,8 +1,8 @@
 # Contract — Owner-scoped permanent purge v1
 
-**Status:** IMPLEMENTED FOR REVIEW — transport-neutral boundary only  
+**Status:** In review with a guarded adapter. Activation is pending.
 **Owner:** WorldKeeper  
-**Durable authority:** DungeonMind prerequisite not yet implemented  
+**Durable authority:** DungeonMind via the [guarded adapter](CONTRACT-dungeonmind-purge-adapter-v1.md)
 **Product client:** DungeonBuddy owns UI, local/application-state deletion, and user confirmation presentation
 
 ## Purpose
@@ -10,10 +10,11 @@
 Coordinate confirmed permanent deletion of durable World knowledge without making
 WorldKeeper a second durable authority.
 
-Two targets are supported:
+The supported targets are
 
-- one durable graph object inside one World/KnowledgeSpace;
-- one whole World/KnowledgeSpace.
+- one published entity or assertion within a World
+- one native PDF source revision within a World
+- one whole World/KnowledgeSpace
 
 WorldKeeper does not decide graph ownership, discover shared-data dependencies,
 delete database rows, or maintain a purge recovery ledger. The injected durable
@@ -24,7 +25,7 @@ purge authority owns those responsibilities.
 ```python
 PurgePreviewRequest(
     owner_id: str,
-    target: GraphObjectPurgeTarget | WorldPurgeTarget,
+    target: GraphObjectPurgeTarget | NativePdfSourceRevisionPurgeTarget | WorldPurgeTarget,
 )
 
 preview = WorldPurgeService.preview_purge(request)
@@ -67,6 +68,9 @@ objects
 assertions
 evidence refs
 source records
+source bytes
+citations
+publications
 revisions
 receipts
 ```
@@ -86,7 +90,8 @@ affected counts, protected-shared counts, or blockers change.
 `affected` means records the durable authority says are owned by the requested
 owner and eligible for removal.
 
-`protected_shared` means non-owned/shared records the purge must preserve.
+`protected_shared` counts the scoped records the purge must preserve, including
+unrelated records retained in the same World. Never expose another owner's inventory.
 
 A nonzero protected-shared count does not itself block an otherwise safe purge.
 The durable authority must return `shared_data_preserved=True` in the terminal
@@ -131,7 +136,7 @@ The durable authority owns idempotency and recovery:
 
 ```python
 commit_purge(command) -> PurgeAuthorityResult
-recover_purge(owner_id, purge_id) -> PurgeAuthorityResult | None
+recover_purge(owner_id, target, purge_id) -> PurgeAuthorityResult | None
 ```
 
 WorldKeeper owns no persistent purge ledger.
@@ -191,10 +196,10 @@ Owns:
 
 ### DungeonMind
 
-Must own the future production implementation of
-`OwnerScopedPurgeAuthority`:
+Provides the durable operations behind the `OwnerScopedPurgeAuthority` adapter.
+Responsibilities include
 
-- ownership calculation;
+- validating the locked ownership and dependency evidence supplied by Buddy;
 - affected/protected counts;
 - shared-reference blockers;
 - durable exact version;
@@ -204,20 +209,18 @@ Must own the future production implementation of
 - recovery;
 - final proof that protected shared data survived.
 
-## Current blocker
+## Activation
 
-No accepted DungeonMind owner-scoped purge authority was found at implementation
-time.
-
-Therefore this WorldKeeper slice intentionally does **not** add a DungeonMind
-adapter. Production graph-object/World purge remains blocked until DungeonMind
-implements the durable authority contract.
+The [DungeonMind adapter](CONTRACT-dungeonmind-purge-adapter-v1.md) requires
+compatible dependencies, a migrated native authority and a trusted Buddy
+guard. Keep the feature disabled until the owner check, dependency inventory,
+durable local write fence and cleanup recovery are proven together.
 
 ## Verification boundary
 
 Tests use only disposable in-memory fake authorities. They prove:
 
-- graph-object and World previews;
+- graph-object, PDF revision and World previews;
 - owner/version/count binding;
 - shared-data blockers;
 - protected-shared preservation;

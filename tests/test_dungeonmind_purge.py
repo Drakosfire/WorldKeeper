@@ -197,7 +197,7 @@ def test_review_then_explicit_confirm_and_independent_verified_replay(kind):
     assert preview.protected_shared.evidence_refs == (0 if kind == "world" else 2)
     assert preview.affected.receipts == (2 if kind == "world" else 0)
     assert native.commits == 0
-    assert port.recover_purge(OWNER, preview.purge_id) is None
+    assert port.recover_purge(OWNER, preview.target, preview.purge_id) is None
     result = service.commit_purge(preview, preview.confirmation, OWNER)
     assert native.calls == ["preview", "receipt", "confirm", "receipt"]
     assert port.native_receipt == native.saved
@@ -227,7 +227,7 @@ def test_only_authenticated_owner_can_issue_each_call():
     with pytest.raises(PurgeConfirmationMismatch):
         service.commit_purge(preview, preview.confirmation, other)
     with pytest.raises(PurgeConfirmationMismatch):
-        port.recover_purge(other, preview.purge_id)
+        port.recover_purge(other, preview.target, preview.purge_id)
     assert native.calls == ["preview"]
 
 
@@ -493,6 +493,7 @@ def test_multiple_pdf_dependencies_preserve_sorted_counts_and_prevent_commits():
         "publication_dependency": 2,
         "shared_source_bytes": 1,
         "dependent_citations": 5,
+        "dependent_revisions": 3,
     }
 
     def reject(**_):
@@ -504,6 +505,7 @@ def test_multiple_pdf_dependencies_preserve_sorted_counts_and_prevent_commits():
     assert [(b.code, b.count) for b in preview.blockers] == sorted(blockers.items())
     assert preview.protected_shared.publications == 2
     assert preview.protected_shared.citations == 5
+    assert preview.protected_shared.revisions == 3
     assert preview.protected_shared.evidence_refs == 4
     assert port.native_preview is None
     with pytest.raises(PurgeBlocked):
@@ -536,3 +538,15 @@ def test_pdf_bytes_are_verified_in_partial_partition_logic():
     port.commit_purge = lambda _: replace(partial, remaining=PurgeCounts(source_bytes=1))
     with pytest.raises(PurgeAuthorityIntegrityFailure):
         service.commit_purge(preview, preview.confirmation, OWNER)
+
+
+@pytest.mark.parametrize("kind", ["entity", "assertion", "world", "pdf_revision"])
+def test_recovery_refuses_changed_target_before_any_receipt_lookup(kind):
+    native = Fixture()
+    _, port, preview = prepare(native, kind)
+    with pytest.raises(PurgeConfirmationMismatch):
+        port.recover_purge(OWNER, replace(preview.target, space_id="world:other"), preview.purge_id)
+    if kind != "world":
+        with pytest.raises(PurgeConfirmationMismatch):
+            port.recover_purge(OWNER, WorldPurgeTarget(preview.target.space_id), preview.purge_id)
+    assert native.calls == ["preview"]

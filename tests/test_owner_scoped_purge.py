@@ -99,12 +99,12 @@ class FakePurgeAuthority:
             raise PurgeAuthorityUnavailable("response lost after durable completion")
         return completed
 
-    def recover_purge(self, owner_id: str, purge_id: str):
+    def recover_purge(self, owner_id: str, target, purge_id: str):
         self.recover_calls += 1
         if self.recovery_unavailable:
             raise PurgeAuthorityUnavailable("recovery probe unavailable")
         result = self.results.get(purge_id)
-        if result is not None and result.owner_id != owner_id:
+        if result is not None and (result.owner_id != owner_id or result.target != target):
             return None
         return result
 

@@ -24,6 +24,7 @@ from worldkeeper.application.purge import (
     PurgeConfirmationMismatch,
     PurgeCounts,
     PurgePreviewRequest,
+    PurgeTarget,
     PurgeVersionConflict,
     WorldPurgeTarget,
     _preview_digest,
@@ -36,6 +37,7 @@ _BLOCKERS = {
     "external_authority",
     "unsupported_dependency",
     "dependent_citations",
+    "dependent_revisions",
     "graph_evidence",
     "publication_dependency",
     "shared_source_bytes",
@@ -340,6 +342,7 @@ class DungeonMindPurgeAuthority:
                 return PurgeAuthorityPreview(
                     protected_shared=PurgeCounts(
                         citations=counts.get("dependent_citations", 0),
+                        revisions=counts.get("dependent_revisions", 0),
                         publications=counts.get("publication_dependency", 0),
                         evidence_refs=counts.get("graph_evidence", 0),
                     ),
@@ -355,20 +358,21 @@ class DungeonMindPurgeAuthority:
         self._reviewed = self._validate(raw)
         return self._witness(self._reviewed)
 
-    def _bound(self, owner_id: str, purge_id: str) -> _Wire:
+    def _bound(self, owner_id: str, target: PurgeTarget, purge_id: str) -> _Wire:
         self._receipt = None
         reviewed = self._reviewed
-        if reviewed is None or owner_id != self._actor:
-            raise PurgeConfirmationMismatch("exact authenticated owner and native preview required")
+        if reviewed is None or owner_id != self._actor or target != self._target:
+            raise PurgeConfirmationMismatch(
+                "exact authenticated owner, target and native preview required"
+            )
         if purge_id != "purge:" + _preview_digest(self._witness(reviewed)):
             raise PurgeConfirmationMismatch("purge ID does not match native preview")
         return reviewed
 
     def commit_purge(self, command: PurgeCommand) -> PurgeAuthorityResult:
-        reviewed = self._bound(command.owner_id, command.purge_id)
+        reviewed = self._bound(command.owner_id, command.target, command.purge_id)
         if (
             command.confirmed_by != self._actor
-            or command.target != self._target
             or command.expected_authority_version != reviewed["preview_sha256"]
             or "purge:" + command.expected_preview_digest != command.purge_id
         ):
@@ -400,8 +404,10 @@ class DungeonMindPurgeAuthority:
             raise PurgeAuthorityIntegrityFailure("purge result differs from durable receipt")
         return self._result(stored)
 
-    def recover_purge(self, owner_id: str, purge_id: str) -> PurgeAuthorityResult | None:
-        reviewed = self._bound(owner_id, purge_id)
+    def recover_purge(
+        self, owner_id: str, target: PurgeTarget, purge_id: str
+    ) -> PurgeAuthorityResult | None:
+        reviewed = self._bound(owner_id, target, purge_id)
         stored = self._read(reviewed, purge_id)
         return None if stored is None else self._result(stored)
 

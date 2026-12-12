@@ -234,6 +234,7 @@ class OwnerScopedPurgeAuthority(Protocol):
     def recover_purge(
         self,
         owner_id: str,
+        target: PurgeTarget,
         purge_id: str,
     ) -> PurgeAuthorityResult | None: ...
 
@@ -402,6 +403,7 @@ class OwnerScopedPurgeCoordinator:
             try:
                 recovered = self._authority.recover_purge(
                     preview.owner_id,
+                    preview.target,
                     preview.purge_id,
                 )
             except PurgeAuthorityUnavailable:
@@ -420,7 +422,11 @@ class OwnerScopedPurgeCoordinator:
         if preview.blockers:
             raise PurgeBlocked(preview.blockers)
         try:
-            result = self._authority.recover_purge(preview.owner_id, preview.purge_id)
+            result = self._authority.recover_purge(
+                preview.owner_id,
+                preview.target,
+                preview.purge_id,
+            )
         except PurgeAuthorityUnavailable:
             raise PurgeOutcomeUnknown(preview.purge_id) from None
         if result is None:
