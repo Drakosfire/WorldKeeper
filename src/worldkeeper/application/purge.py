@@ -376,6 +376,8 @@ class OwnerScopedPurgeCoordinator:
         confirmation: str,
     ) -> VerifiedPurgeResult:
         self._validate_confirmation(preview, confirmation)
+        if preview.blockers:
+            raise PurgeBlocked(preview.blockers)
         result = self._authority.recover_purge(preview.owner_id, preview.purge_id)
         if result is None:
             raise PurgeOutcomeUnknown(preview.purge_id)
@@ -425,6 +427,9 @@ class OwnerScopedPurgeCoordinator:
             or result.authority_version_before != preview.authority_version
         ):
             raise PurgeAuthorityIntegrityFailure("purge result identity mismatch")
+        if result.status not in ("completed", "partial"):
+            raise PurgeAuthorityIntegrityFailure("unknown purge result status")
+        _required(result.authority_version_after, "authority_version_after")
         if not result.shared_data_preserved:
             raise PurgeAuthorityIntegrityFailure(
                 "shared-data preservation was not verified"
