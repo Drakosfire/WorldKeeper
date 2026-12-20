@@ -162,6 +162,18 @@ class PurgeAuthorityResult:
 
 
 @dataclass(frozen=True, slots=True)
+class VerifiedPurgeCancellation:
+    """Terminal evidence for the original command. Never authorizes cleanup."""
+
+    purge_id: str
+    owner_id: str
+    target: PurgeTarget
+    operation_id: str
+    request_sha256: str
+    preview_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
 class VerifiedPurgeResult:
     purge_id: str
     owner_id: str
@@ -231,6 +243,14 @@ class OwnerScopedPurgeAuthority(Protocol):
         purge_id: str,
     ) -> PurgeAuthorityResult | None: ...
 
+    def cancel_purge(
+        self, owner_id: str, target: PurgeTarget, purge_id: str
+    ) -> PurgeAuthorityResult | VerifiedPurgeCancellation: ...
+
+    def purge_decision(
+        self, owner_id: str, target: PurgeTarget, purge_id: str
+    ) -> PurgeAuthorityResult | VerifiedPurgeCancellation | None: ...
+
 
 class WorldPurgeService(Protocol):
     """Preview, explicitly confirm, and recover one owner-scoped permanent purge."""
@@ -249,6 +269,14 @@ class WorldPurgeService(Protocol):
         preview: PurgePreview,
         confirmation: str,
     ) -> VerifiedPurgeResult: ...
+
+    def cancel_purge(
+        self, preview: PurgePreview, confirmation: str
+    ) -> VerifiedPurgeResult | VerifiedPurgeCancellation: ...
+
+    def purge_decision(
+        self, preview: PurgePreview, confirmation: str
+    ) -> VerifiedPurgeResult | VerifiedPurgeCancellation | None: ...
 
 
 def _counts_payload(value: PurgeCounts) -> dict[str, int]:
@@ -395,6 +423,43 @@ class OwnerScopedPurgeCoordinator:
             raise PurgeOutcomeUnknown(preview.purge_id) from None
         if result is None:
             raise PurgeOutcomeUnknown(preview.purge_id)
+        return self._reshape_result(preview, result, recovered=True)
+
+    def cancel_purge(
+        self, preview: PurgePreview, confirmation: str
+    ) -> VerifiedPurgeResult | VerifiedPurgeCancellation:
+        result = self._settle(preview, confirmation, cancel=True)
+        if result is None:
+            raise PurgeOutcomeUnknown(preview.purge_id)
+        return result
+
+    def purge_decision(
+        self, preview: PurgePreview, confirmation: str
+    ) -> VerifiedPurgeResult | VerifiedPurgeCancellation | None:
+        return self._settle(preview, confirmation, cancel=False)
+
+    def _settle(
+        self, preview: PurgePreview, confirmation: str, *, cancel: bool
+    ) -> VerifiedPurgeResult | VerifiedPurgeCancellation | None:
+        self._validate_confirmation(preview, confirmation)
+        if preview.blockers:
+            raise PurgeBlocked(preview.blockers)
+        call = self._authority.cancel_purge if cancel else self._authority.purge_decision
+        try:
+            result = call(preview.owner_id, preview.target, preview.purge_id)
+        except PurgeAuthorityUnavailable:
+            raise PurgeOutcomeUnknown(preview.purge_id) from None
+        if result is None:
+            return None
+        if isinstance(result, VerifiedPurgeCancellation):
+            if (
+                result.owner_id != preview.owner_id
+                or result.target != preview.target
+                or result.purge_id != preview.purge_id
+                or result.preview_sha256 != preview.authority_version
+            ):
+                raise PurgeAuthorityIntegrityFailure("cancellation scope mismatch")
+            return result
         return self._reshape_result(preview, result, recovered=True)
 
     @staticmethod

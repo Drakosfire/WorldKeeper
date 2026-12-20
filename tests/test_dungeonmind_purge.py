@@ -24,6 +24,7 @@ from worldkeeper import (
     PurgePreviewRequest,
     PurgeVersionConflict,
     ReservedWorldPurgeTarget,
+    VerifiedPurgeCancellation,
     WorldPurgeTarget,
 )
 from worldkeeper.integrations.dungeonmind import DungeonMindPurgeAuthority
@@ -793,3 +794,123 @@ def test_reservation_is_exclusive_to_world_with_no_head_or_native_data():
         stored["preview_sha256"] = canonical_sha256(stored)
         with pytest.raises(PurgeAuthorityIntegrityFailure):
             adapter(Fixture(), request, stored)
+
+
+class SettlementFixture(Fixture):
+    def __init__(self):
+        super().__init__()
+        self.outcome = None
+
+    def cancel(self, *, request, preview_sha256, purge_id):
+        self.calls.append("cancel")
+        if self.saved:
+            self.outcome = {"status": "committed", "receipt": self.saved}
+        else:
+            self.outcome = {
+                "status": "cancelled",
+                "cancellation": {
+                    "schema_version": "dm_deletion_cancellation_v1",
+                    "purge_id": purge_id,
+                    "operation_id": request["operation_id"],
+                    "request_sha256": canonical_sha256(request),
+                    "preview_sha256": preview_sha256,
+                },
+            }
+        if self.lost_response:
+            raise TimeoutError
+        return deepcopy(self.outcome)
+
+    def decision(self, *, request, preview_sha256, purge_id):
+        self.calls.append("decision")
+        assert preview_sha256 == seal(request, impact(request))["preview_sha256"]
+        return None if self.hidden else deepcopy(self.outcome)
+
+
+@pytest.mark.parametrize("kind", ["world", "entity", "assertion", "pdf_revision"])
+def test_lost_cancellation_and_independent_read(kind):
+    native = SettlementFixture()
+    service, port, preview = prepare(native, kind)
+    args = preview, preview.confirmation
+    assert service.purge_decision(*args) is None
+    native.lost_response = True
+    with pytest.raises(PurgeOutcomeUnknown):
+        service.cancel_purge(*args)
+    assert native.calls == ["preview", "decision", "cancel"]
+    native.lost_response = False
+    reopened = adapter(native, intent(kind), port.native_preview)
+    recovered = OwnerScopedPurgeCoordinator(reopened)
+    decision = recovered.purge_decision(*args)
+    assert isinstance(decision, VerifiedPurgeCancellation)
+    assert decision.request_sha256 == canonical_sha256(intent(kind))
+    assert decision.operation_id == intent(kind)["operation_id"]
+    assert decision.purge_id == preview.purge_id
+    assert decision == recovered.cancel_purge(*args)
+    assert native.calls[-3:] == ["decision", "cancel", "decision"]
+    assert native.commits == 0 and reopened.native_receipt is None
+
+
+def test_cancel_after_confirmation_returns_verified_original_child():
+    native = SettlementFixture()
+    service, port, preview = prepare(native)
+    args = preview, preview.confirmation
+    original = service.commit_purge(*args, OWNER)
+    assert service.cancel_purge(*args) == replace(original, recovered=True)
+    assert native.calls[-2:] == ["cancel", "decision"]
+    assert port.native_receipt == native.saved
+    native.outcome["receipt"]["result_revision_id"] = "rev:other"
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        service.purge_decision(*args)
+    assert port.native_receipt is None
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["schema_version", "purge_id", "operation_id", "request_sha256", "preview_sha256", "extra"],
+)
+def test_cancellation_rejects_any_changed_proof(field):
+    native = SettlementFixture()
+    service, port, preview = prepare(native)
+    args = preview, preview.confirmation
+    service.cancel_purge(*args)
+    native.outcome["cancellation"][field] = "a" * 64
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        service.purge_decision(*args)
+    assert port.native_receipt is None
+
+
+def test_cancellation_requires_exact_confirmation_and_independent_decision():
+    native = SettlementFixture()
+    service, port, preview = prepare(native)
+    for method in (service.cancel_purge, service.purge_decision):
+        with pytest.raises(PurgeConfirmationMismatch):
+            method(preview, "wrong")
+    assert native.calls == ["preview"]
+    native.hidden = True
+    with pytest.raises(PurgeOutcomeUnknown):
+        service.cancel_purge(preview, preview.confirmation)
+    assert native.calls[-2:] == ["cancel", "decision"]
+    assert port.native_receipt is None
+
+
+def test_contradictory_outcomes_never_authorize_cleanup():
+    native = SettlementFixture()
+    service, port, preview = prepare(native)
+    args = preview, preview.confirmation
+    service.cancel_purge(*args)
+    native.confirm(
+        request=intent(),
+        preview_sha256=preview.authority_version,
+        confirmed=True,
+        purge_id=preview.purge_id,
+    )
+    native.outcome = {"status": "committed", "receipt": native.saved}
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        service.purge_decision(*args)
+    assert port.native_receipt is None
+    reopened = adapter(native, intent(), port.native_preview)
+    recovered = OwnerScopedPurgeCoordinator(reopened)
+    assert recovered.purge_decision(*args).recovered
+    native.saved = None
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        recovered.cancel_purge(*args)
+    assert reopened.native_receipt is None
