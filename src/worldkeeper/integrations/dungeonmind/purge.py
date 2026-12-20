@@ -31,6 +31,7 @@ from worldkeeper.application.purge import (
     PurgeTarget,
     PurgeVersionConflict,
     ReservedWorldPurgeTarget,
+    VerifiedPurgeCancellation,
     WorldPurgeTarget,
     _preview_digest,
 )
@@ -103,6 +104,10 @@ class DeletionAuthority(Protocol):
     ) -> _Wire: ...
 
     def receipt(self, *, request: _Wire, preview_sha256: str, purge_id: str) -> _Wire | None: ...
+
+    def cancel(self, *, request: _Wire, preview_sha256: str, purge_id: str) -> _Wire: ...
+
+    def decision(self, *, request: _Wire, preview_sha256: str, purge_id: str) -> _Wire | None: ...
 
 
 def _record(value: object, keys: set[str]) -> _Wire:
@@ -325,6 +330,7 @@ class DungeonMindPurgeAuthority:
         self._pin_receipt_sha256 = pin_receipt_sha256
         self._expected_receipt_sha256: str | None = None
         self._receipt: _Wire | None = None
+        self._cancelled = False
 
     @property
     def native_preview(self) -> _Wire | None:
@@ -403,6 +409,8 @@ class DungeonMindPurgeAuthority:
             or "purge:" + command.expected_preview_digest != command.purge_id
         ):
             raise PurgeConfirmationMismatch("command does not confirm the reviewed purge")
+        if self._cancelled:
+            raise PurgeVersionConflict("cancelled")
         try:
             raw = self._authority.confirm(
                 request=self._request.copy(),
@@ -435,6 +443,82 @@ class DungeonMindPurgeAuthority:
         stored = self._read(reviewed, purge_id)
         return None if stored is None else self._result(stored)
 
+    def cancel_purge(
+        self, owner_id: str, target: PurgeTarget, purge_id: str
+    ) -> PurgeAuthorityResult | VerifiedPurgeCancellation:
+        reviewed = self._bound(owner_id, target, purge_id)
+        acknowledged = self._settlement(reviewed, purge_id, cancel=True)
+        stored = self._settlement(reviewed, purge_id, cancel=False)
+        if stored is None:
+            raise PurgeAuthorityUnavailable("missing durable decision")
+        if stored != acknowledged:
+            raise PurgeAuthorityIntegrityFailure("purge decision changed")
+        return self._result(stored) if isinstance(stored, dict) else stored
+
+    def purge_decision(
+        self, owner_id: str, target: PurgeTarget, purge_id: str
+    ) -> PurgeAuthorityResult | VerifiedPurgeCancellation | None:
+        reviewed = self._bound(owner_id, target, purge_id)
+        result = self._settlement(reviewed, purge_id, cancel=False)
+        if isinstance(result, dict):
+            return self._result(result)
+        return result
+
+    def _settlement(
+        self, reviewed: _Wire, purge_id: str, *, cancel: bool
+    ) -> _Wire | VerifiedPurgeCancellation | None:
+        call = self._authority.cancel if cancel else self._authority.decision
+        try:
+            raw = call(
+                request=self._request.copy(),
+                preview_sha256=reviewed["preview_sha256"],
+                purge_id=purge_id,
+            )
+        except PersistenceIntegrityError as exc:
+            raise PurgeAuthorityIntegrityFailure("corrupt purge decision") from exc
+        except (ConnectionError, TimeoutError, PersistenceUnavailableError) as exc:
+            raise PurgeAuthorityUnavailable("check the original decision") from exc
+        except DungeonMindError as exc:
+            if _refusal(exc) == "operation_conflict":
+                raise PurgeAuthorityIntegrityFailure("conflicting purge decision") from exc
+            raise
+        if raw is None:
+            if cancel or self._cancelled or self._expected_receipt_sha256 is not None:
+                raise PurgeAuthorityUnavailable("missing purge decision")
+            return None
+        try:
+            if type(raw) is not dict or type(raw.get("status")) is not str:
+                raise ValueError
+            if raw["status"] == "committed":
+                receipt = _record(raw, {"status", "receipt"})["receipt"]
+                return self._verify_and_bind(receipt, reviewed, purge_id)
+            expected = {
+                "schema_version": "dm_deletion_cancellation_v1",
+                "operation_id": self._request["operation_id"],
+                "purge_id": purge_id,
+                "request_sha256": canonical_sha256(self._request),
+                "preview_sha256": reviewed["preview_sha256"],
+            }
+            proof = _record(_record(raw, {"status", "cancellation"})["cancellation"], set(expected))
+            if (
+                raw["status"] != "cancelled"
+                or any(type(v) is not str for v in proof.values())
+                or proof != expected
+                or self._expected_receipt_sha256 is not None
+            ):
+                raise ValueError
+        except ValueError as exc:
+            raise PurgeAuthorityIntegrityFailure("invalid purge decision") from exc
+        self._cancelled = True
+        return VerifiedPurgeCancellation(
+            purge_id=purge_id,
+            owner_id=self._actor,
+            target=self._target,
+            operation_id=proof["operation_id"],
+            request_sha256=proof["request_sha256"],
+            preview_sha256=proof["preview_sha256"],
+        )
+
     def _read(self, reviewed: _Wire, purge_id: str) -> _Wire | None:
         try:
             raw = self._authority.receipt(
@@ -455,6 +539,8 @@ class DungeonMindPurgeAuthority:
     def _verify_and_bind(self, raw: _Wire, reviewed: _Wire, purge_id: str) -> _Wire:
         # A graph child is allocated during confirmation. Even a valid-looking
         # second receipt must agree with the first child we observed.
+        if self._cancelled:
+            raise PurgeAuthorityIntegrityFailure("receipt contradicts cancellation")
         receipt = _verify_receipt(raw, reviewed, purge_id)
         digest = canonical_sha256(receipt)
         if self._expected_receipt_sha256 is None:

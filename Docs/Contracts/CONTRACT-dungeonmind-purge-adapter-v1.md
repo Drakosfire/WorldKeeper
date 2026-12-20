@@ -97,7 +97,8 @@ This only reads DungeonMind's receipt. DungeonMind commits atomically. Buddy's s
 cleanup can fail after that commit and must resume from this verified result.
 
 A missing or unavailable receipt can yield `PurgeOutcomeUnknown`. Retain the
-freeze and retry only the same confirmed operation under an active owner guard.
+freeze. Read the original decision before considering cancellation. Never
+resubmit deletion to resolve an unknown outcome.
 A recovery-only guard cannot start a new native write. A guard denial stops the
 attempt. Conflicting receipts or corrupt evidence raise
 `PurgeAuthorityIntegrityFailure` and require investigation. A stale uncommitted
@@ -118,3 +119,26 @@ in Buddy's separate impact review. Require the original independently verified
 receipt before local cleanup, even when no graph ever existed. An initialized
 graph still requires a separately authorized revision. This adapter change
 does not activate the path or grant access.
+
+## Interrupted commands (proposed DungeonOverMind #158)
+
+Requires Core #348 and migration 0029. Keep this path disabled until Buddy
+can supply a separately authorized cancellation guard and durably settle
+both outcomes. No permission comes from the browser.
+
+Reauthenticate and reconstruct the adapter from the original owner, target,
+request and native preview. Pass the journaled WorldKeeper preview and
+confirmation to purge_decision. This is a read-only operation. None means
+unresolved. Missing, conflicting or unavailable evidence never unfreezes a
+World. If the decision is absent and the claim is still pending, the host
+may call cancel_purge with the same inputs under the exclusive owner guard.
+It validates the response and independently reads the decision. On lost
+response use purge_decision again.
+
+* VerifiedPurgeResult carries the original success. Verify native_receipt
+  and its journal pin before finishing only outstanding cleanup.
+* VerifiedPurgeCancellation represents dm_deletion_cancellation_v1. Under
+  lock match operation_id, purge_id, request_sha256 and preview_sha256 to
+  the pending claim and reject any success pin or cleanup. Atomically
+  record the cancellation and release only this freeze. Preserve content.
+  Require new review, consent and IDs for another deletion.
