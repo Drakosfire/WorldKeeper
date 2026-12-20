@@ -409,6 +409,8 @@ class DungeonMindPurgeAuthority:
             or "purge:" + command.expected_preview_digest != command.purge_id
         ):
             raise PurgeConfirmationMismatch("command does not confirm the reviewed purge")
+        if self._cancelled:
+            raise PurgeVersionConflict("cancelled")
         try:
             raw = self._authority.confirm(
                 request=self._request.copy(),

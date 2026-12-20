@@ -826,10 +826,18 @@ class SettlementFixture(Fixture):
         return None if self.hidden else deepcopy(self.outcome)
 
 
-@pytest.mark.parametrize("kind", ["world", "entity", "assertion", "pdf_revision"])
+@pytest.mark.parametrize("kind", ["world", "entity", "assertion", "pdf_revision", "reserved"])
 def test_lost_cancellation_and_independent_read(kind):
     native = SettlementFixture()
-    service, port, preview = prepare(native, kind)
+    request = reservation() if kind == "reserved" else intent(kind)
+    port = adapter(native, request)
+    service = OwnerScopedPurgeCoordinator(port)
+    review = query(request)
+    if kind == "reserved":
+        review = PurgePreviewRequest(
+            OWNER, ReservedWorldPurgeTarget(request["space_id"], request["absent_provisioning_id"])
+        )
+    preview = service.preview_purge(review)
     args = preview, preview.confirmation
     assert service.purge_decision(*args) is None
     native.lost_response = True
@@ -837,15 +845,19 @@ def test_lost_cancellation_and_independent_read(kind):
         service.cancel_purge(*args)
     assert native.calls == ["preview", "decision", "cancel"]
     native.lost_response = False
-    reopened = adapter(native, intent(kind), port.native_preview)
+    reopened = adapter(native, request, port.native_preview)
     recovered = OwnerScopedPurgeCoordinator(reopened)
     decision = recovered.purge_decision(*args)
     assert isinstance(decision, VerifiedPurgeCancellation)
-    assert decision.request_sha256 == canonical_sha256(intent(kind))
-    assert decision.operation_id == intent(kind)["operation_id"]
+    assert decision.request_sha256 == canonical_sha256(request)
+    assert decision.operation_id == request["operation_id"]
     assert decision.purge_id == preview.purge_id
     assert decision == recovered.cancel_purge(*args)
     assert native.calls[-3:] == ["decision", "cancel", "decision"]
+    assert decision.target == review.target
+    with pytest.raises(PurgeVersionConflict, match="cancelled"):
+        recovered.commit_purge(*args, OWNER)
+    assert "confirm" not in native.calls
     assert native.commits == 0 and reopened.native_receipt is None
 
 
