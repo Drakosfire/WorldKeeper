@@ -108,7 +108,7 @@ fresh operation ID while an earlier outcome is unresolved.
 
 The proposed DungeonOverMind #159 reservation path requires DungeonMind #346.
 Buddy must bind the exact owner and provisioning reservation under its guard.
-Pass WorldPurgeTarget(space_id, absent_provisioning_id) and replace the
+Pass ReservedWorldPurgeTarget(space_id, absent_provisioning_id) and replace the
 expected_revision_id field in the World request with absent_provisioning_id.
 An unavailable head alone never establishes absence. DungeonMind verifies both
 identity namespaces and permanently retires the reservation on confirmation.

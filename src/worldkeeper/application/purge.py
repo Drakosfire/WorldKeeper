@@ -43,16 +43,26 @@ class NativePdfSourceRevisionPurgeTarget:
 @dataclass(frozen=True, slots=True)
 class WorldPurgeTarget:
     space_id: str
-    absent_provisioning_id: str | None = None
 
     def __post_init__(self) -> None:
         _required(self.space_id, "space_id")
-        if self.absent_provisioning_id is not None:
-            _required(self.absent_provisioning_id, "absent_provisioning_id")
+
+
+@dataclass(frozen=True, slots=True)
+class ReservedWorldPurgeTarget:
+    space_id: str
+    absent_provisioning_id: str
+
+    def __post_init__(self) -> None:
+        _required(self.space_id, "space_id")
+        _required(self.absent_provisioning_id, "absent_provisioning_id")
 
 
 PurgeTarget: TypeAlias = (
-    GraphObjectPurgeTarget | NativePdfSourceRevisionPurgeTarget | WorldPurgeTarget
+    GraphObjectPurgeTarget
+    | NativePdfSourceRevisionPurgeTarget
+    | WorldPurgeTarget
+    | ReservedWorldPurgeTarget
 )
 
 
@@ -265,10 +275,13 @@ def _target_payload(target: PurgeTarget) -> dict[str, str]:
             "source_revision_id": target.source_revision_id,
         }
     if isinstance(target, WorldPurgeTarget):
-        payload = {"kind": "world", "space_id": target.space_id}
-        if target.absent_provisioning_id is not None:
-            payload["absent_provisioning_id"] = target.absent_provisioning_id
-        return payload
+        return {"kind": "world", "space_id": target.space_id}
+    if isinstance(target, ReservedWorldPurgeTarget):
+        return {
+            "kind": "world",
+            "space_id": target.space_id,
+            "absent_provisioning_id": target.absent_provisioning_id,
+        }
     raise ValueError("unsupported purge target")
 
 

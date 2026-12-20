@@ -30,6 +30,7 @@ from worldkeeper.application.purge import (
     PurgePreviewRequest,
     PurgeTarget,
     PurgeVersionConflict,
+    ReservedWorldPurgeTarget,
     WorldPurgeTarget,
     _preview_digest,
 )
@@ -312,8 +313,10 @@ class DungeonMindPurgeAuthority:
         self._request = _request(request, actor_subject)
         self._actor = actor_subject
         space = self._request["space_id"]
-        if self._request["target_kind"] == "world":
-            self._target = WorldPurgeTarget(space, self._request.get("absent_provisioning_id"))
+        if "absent_provisioning_id" in self._request:
+            self._target = ReservedWorldPurgeTarget(space, self._request["absent_provisioning_id"])
+        elif self._request["target_kind"] == "world":
+            self._target = WorldPurgeTarget(space)
         elif self._request["target_kind"] == "pdf_revision":
             self._target = NativePdfSourceRevisionPurgeTarget(space, self._request["target_id"])
         else:

@@ -1,7 +1,7 @@
 """Disposable port fixtures for the WorldKeeper permanent deletion contract."""
 
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import Any
 
 import pytest
@@ -23,6 +23,7 @@ from worldkeeper import (
     PurgeOutcomeUnknown,
     PurgePreviewRequest,
     PurgeVersionConflict,
+    ReservedWorldPurgeTarget,
     WorldPurgeTarget,
 )
 from worldkeeper.integrations.dungeonmind import DungeonMindPurgeAuthority
@@ -749,11 +750,12 @@ def test_reservation_requires_exact_target_and_recovers_after_lost_ack():
     port = adapter(native, request)
     service = OwnerScopedPurgeCoordinator(port)
     space = request["space_id"]
-    for wrong in (WorldPurgeTarget(space), WorldPurgeTarget(space, "other")):
+    assert asdict(WorldPurgeTarget(space)) == {"space_id": space}
+    for wrong in (WorldPurgeTarget(space), ReservedWorldPurgeTarget(space, "other")):
         with pytest.raises(PermissionError):
             service.preview_purge(PurgePreviewRequest(OWNER, wrong))
     assert not native.calls
-    target = WorldPurgeTarget(space, request["absent_provisioning_id"])
+    target = ReservedWorldPurgeTarget(space, request["absent_provisioning_id"])
     preview = service.preview_purge(PurgePreviewRequest(OWNER, target))
     assert preview.eligible and preview.affected.is_zero()
     native.lost_response = True
