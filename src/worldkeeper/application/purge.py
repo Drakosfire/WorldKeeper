@@ -43,9 +43,12 @@ class NativePdfSourceRevisionPurgeTarget:
 @dataclass(frozen=True, slots=True)
 class WorldPurgeTarget:
     space_id: str
+    absent_provisioning_id: str | None = None
 
     def __post_init__(self) -> None:
         _required(self.space_id, "space_id")
+        if self.absent_provisioning_id is not None:
+            _required(self.absent_provisioning_id, "absent_provisioning_id")
 
 
 PurgeTarget: TypeAlias = (
@@ -262,7 +265,10 @@ def _target_payload(target: PurgeTarget) -> dict[str, str]:
             "source_revision_id": target.source_revision_id,
         }
     if isinstance(target, WorldPurgeTarget):
-        return {"kind": "world", "space_id": target.space_id}
+        payload = {"kind": "world", "space_id": target.space_id}
+        if target.absent_provisioning_id is not None:
+            payload["absent_provisioning_id"] = target.absent_provisioning_id
+        return payload
     raise ValueError("unsupported purge target")
 
 

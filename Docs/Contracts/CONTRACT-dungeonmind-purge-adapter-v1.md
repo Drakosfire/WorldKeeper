@@ -103,3 +103,18 @@ attempt. Conflicting receipts or corrupt evidence raise
 `PurgeAuthorityIntegrityFailure` and require investigation. A stale uncommitted
 proposal requires a fresh review. Never substitute the latest graph head or a
 fresh operation ID while an earlier outcome is unresolved.
+
+## Unused World reservations
+
+The proposed DungeonOverMind #159 reservation path requires DungeonMind #346.
+Buddy must bind the exact owner and provisioning reservation under its guard.
+Pass WorldPurgeTarget(space_id, absent_provisioning_id) and replace the
+expected_revision_id field in the World request with absent_provisioning_id.
+An unavailable head alone never establishes absence. DungeonMind verifies both
+identity namespaces and permanently retires the reservation on confirmation.
+
+Every affected and protected native count must be zero. Local content belongs
+in Buddy's separate impact review. Require the original independently verified
+receipt before local cleanup, even when no graph ever existed. An initialized
+graph still requires a separately authorized revision. This adapter change
+does not activate the path or grant access.

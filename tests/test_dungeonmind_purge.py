@@ -65,6 +65,8 @@ def impact(request):
         "receipts": 0,
         "publications": 0,
     }
+    if "absent_provisioning_id" in request:
+        return dict.fromkeys(counts, 0)
     if request["target_kind"] == "world":
         counts.update(
             entities=3,
@@ -150,7 +152,7 @@ class Fixture:
                 "protected_shared": protected(request),
                 "result_revision_id": {
                     "world": None,
-                    "pdf_revision": request["expected_revision_id"],
+                    "pdf_revision": request.get("expected_revision_id"),
                 }.get(request["target_kind"], "rev:child"),
             }
         if self.lost_response:
@@ -733,3 +735,59 @@ def test_recovery_refuses_changed_target_before_any_receipt_lookup(kind):
         with pytest.raises(PurgeConfirmationMismatch):
             port.recover_purge(OWNER, WorldPurgeTarget(preview.target.space_id), preview.purge_id)
     assert native.calls == ["preview"]
+
+
+def reservation():
+    request = intent("world")
+    del request["expected_revision_id"]
+    return dict(request, absent_provisioning_id="fixture:reserved")
+
+
+def test_reservation_requires_exact_target_and_recovers_after_lost_ack():
+    native = Fixture()
+    request = reservation()
+    port = adapter(native, request)
+    service = OwnerScopedPurgeCoordinator(port)
+    space = request["space_id"]
+    for wrong in (WorldPurgeTarget(space), WorldPurgeTarget(space, "other")):
+        with pytest.raises(PermissionError):
+            service.preview_purge(PurgePreviewRequest(OWNER, wrong))
+    assert not native.calls
+    target = WorldPurgeTarget(space, request["absent_provisioning_id"])
+    preview = service.preview_purge(PurgePreviewRequest(OWNER, target))
+    assert preview.eligible and preview.affected.is_zero()
+    native.lost_response = True
+    native.hidden = True
+    with pytest.raises(PurgeOutcomeUnknown):
+        service.commit_purge(preview, preview.confirmation, OWNER)
+    native.hidden = False
+    restarted = adapter(native, request, port.native_preview)
+    result = OwnerScopedPurgeCoordinator(restarted).recover_purge(preview, preview.confirmation)
+    assert result.recovered and result.deleted == preview.affected
+    assert native.commits == 1 and restarted.native_receipt == native.saved
+    assert native.saved
+    native.saved["counts"]["aliases"] = 1
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        adapter(native, request, port.native_preview).recover_purge(OWNER, target, preview.purge_id)
+
+
+def test_reservation_is_exclusive_to_world_with_no_head_or_native_data():
+    request = reservation()
+    for invalid in (
+        dict(request, expected_revision_id="rev:head"),
+        dict(request, absent_provisioning_id=" "),
+        dict(request, target_kind="entity"),
+        dict(request, target_id="different"),
+    ):
+        with pytest.raises(ValueError):
+            adapter(Fixture(), invalid)
+    active = intent("world")
+    with pytest.raises(PurgeAuthorityIntegrityFailure):
+        adapter(Fixture(), active, seal(active, impact(request)))
+    for key in ("counts", "protected_shared"):
+        stored = seal(request, impact(request))
+        stored[key]["aliases"] = 1
+        del stored["preview_sha256"]
+        stored["preview_sha256"] = canonical_sha256(stored)
+        with pytest.raises(PurgeAuthorityIntegrityFailure):
+            adapter(Fixture(), request, stored)

@@ -125,7 +125,14 @@ def _digest(value: object) -> bool:
 
 def _request(value: object, actor: str) -> _Wire:
     is_pdf = type(value) is dict and value.get("target_kind") == "pdf_revision"
-    request = _record(value, _REQUEST | {"content_sha256"} if is_pdf else _REQUEST)
+    keys = _REQUEST | {"content_sha256"} if is_pdf else _REQUEST
+    if (
+        type(value) is dict
+        and value.get("target_kind") == "world"
+        and "absent_provisioning_id" in value
+    ):
+        keys = (_REQUEST - {"expected_revision_id"}) | {"absent_provisioning_id"}
+    request = _record(value, keys)
     if is_pdf and not _digest(request["content_sha256"]):
         raise ValueError("invalid PDF content digest")
     if (
@@ -135,7 +142,7 @@ def _request(value: object, actor: str) -> _Wire:
         or any(ord(c) < 33 for c in actor)
     ):
         raise PermissionError("exact authenticated World owner required")
-    for key in _REQUEST - {"binding_version", "catalog_revision"}:
+    for key in keys - {"binding_version", "catalog_revision"}:
         if not _identifier(request[key]):
             raise ValueError("invalid deletion identity")
     for key in ("binding_version", "catalog_revision"):
@@ -192,8 +199,11 @@ def _counts(value: object, kind: str | None = None) -> _Wire:
 def _preview(value: object, actor: str) -> _Wire:
     preview = _record(value, _PREVIEW)
     request = preview["request"] = _request(preview["request"], actor)
-    preview["counts"] = _counts(preview["counts"], request["target_kind"])
+    reserved = "absent_provisioning_id" in request
+    preview["counts"] = _counts(preview["counts"], None if reserved else request["target_kind"])
     preview["protected_shared"] = _counts(preview["protected_shared"])
+    if reserved and (any(preview["counts"].values()) or any(preview["protected_shared"].values())):
+        raise ValueError("reservation cannot include native data")
     digest = preview.pop("preview_sha256")
     if (
         type(preview["schema_version"]) is not str
@@ -211,7 +221,8 @@ def _verify_receipt(value: object, preview: _Wire, purge_id: str) -> _Wire:
     kind = request["target_kind"]
     try:
         receipt = _record(value, _RECEIPT)
-        receipt["counts"] = _counts(receipt["counts"], kind)
+        # Both count records must exactly match the scope-checked preview below.
+        receipt["counts"] = _counts(receipt["counts"])
         receipt["protected_shared"] = _counts(receipt["protected_shared"])
     except ValueError as exc:
         raise PurgeAuthorityIntegrityFailure("invalid deletion receipt") from exc
@@ -302,7 +313,7 @@ class DungeonMindPurgeAuthority:
         self._actor = actor_subject
         space = self._request["space_id"]
         if self._request["target_kind"] == "world":
-            self._target = WorldPurgeTarget(space)
+            self._target = WorldPurgeTarget(space, self._request.get("absent_provisioning_id"))
         elif self._request["target_kind"] == "pdf_revision":
             self._target = NativePdfSourceRevisionPurgeTarget(space, self._request["target_id"])
         else:
