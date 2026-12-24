@@ -281,12 +281,28 @@ class CommitVerification:
 
 
 @dataclass(frozen=True, slots=True)
+class RecordChildProof:
+    """Complete digests from a verified publication of the exact compiled command."""
+
+    header_sha256: str
+    command_sha256: str
+
+    def __post_init__(self) -> None:
+        if any(
+            not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value)
+            for value in (self.header_sha256, self.command_sha256)
+        ):
+            raise ValueError("invalid record child proof")
+
+
+@dataclass(frozen=True, slots=True)
 class VerifiedCommittedChange:
     prepared_change_id: str
     dungeonmind_publication_id: str
     expected_parent_revision_id: str
     child_revision_id: str
-    child_graph_payload_sha256: str
+    child_graph_payload_sha256: str | None
     object_results: tuple[CommittedObjectResult, ...]
     assertion_results: tuple[CommittedAssertionResult, ...]
     verification: CommitVerification = field(default_factory=CommitVerification)
+    record_child: RecordChildProof | None = None

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
-    from .contracts import PreparedWorldChange, RecordParentProof
+    from .contracts import PreparedWorldChange, RecordChildProof, RecordParentProof
 
 
 class AuthorityIntegrityFailure(RuntimeError):
@@ -148,8 +148,9 @@ class CommitAuthorityWitness:
     publication_id: str
     expected_parent_revision_id: str
     child_revision_id: str
-    child_graph_payload_sha256: str
+    child_graph_payload_sha256: str | None
     results: tuple[CommitResultBinding, ...]
+    record_child: RecordChildProof | None = None
 
 
 class GovernedCommitAuthority(Protocol):

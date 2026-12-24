@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from dungeonmind.application.vnext.record_revision import record_revision_id
+
 from .authority import CommitAuthorityWitness, GovernedCommitAuthority
 from .contracts import (
     CommittedAssertionResult,
     CommittedObjectResult,
     PreparedWorldChange,
+    RecordChildProof,
     VerifiedCommittedChange,
 )
 
@@ -99,6 +102,7 @@ class WorldChangeCommitter:
             expected_parent_revision_id=witness.expected_parent_revision_id,
             child_revision_id=witness.child_revision_id,
             child_graph_payload_sha256=witness.child_graph_payload_sha256,
+            record_child=witness.record_child,
             object_results=objects,
             assertion_results=assertions,
         )
@@ -111,6 +115,15 @@ class WorldChangeCommitter:
             or witness.expected_parent_revision_id != prepared.expected_parent_revision_id
         ):
             raise CommitAuthorityIntegrityFailure("commit witness identity mismatch")
+        if prepared.record_parent is None:
+            if witness.record_child is not None or not witness.child_graph_payload_sha256:
+                raise CommitAuthorityIntegrityFailure("expected snapshot child proof")
+        elif (
+            not isinstance(witness.record_child, RecordChildProof)
+            or witness.child_graph_payload_sha256 is not None
+            or record_revision_id(witness.record_child.header_sha256) != witness.child_revision_id
+        ):
+            raise CommitAuthorityIntegrityFailure("expected record child proof")
         from .contracts import CreateObject, CreateRelationship, UseExisting
 
         expected: dict[str, str] = {}
