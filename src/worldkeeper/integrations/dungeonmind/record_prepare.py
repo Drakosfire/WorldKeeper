@@ -1,0 +1,115 @@
+"""Read Core's named record dependencies without loading a graph or owning a session."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol
+
+from dungeonmind.application.vnext.record_add import AddLookup
+from dungeonmind.application.vnext.record_publication import RecordPublicationIntent
+from dungeonmind.application.vnext.record_revision import RecordRevision
+from dungeonmind.domain.errors import DungeonMindError, PersistenceUnavailableError
+
+from worldkeeper.application.authority import (
+    AuthorityIntegrityFailure,
+    AuthorityUnavailable,
+    PreparationAuthorityRef,
+    PreparationAuthorityWitness,
+    PreparationEvidenceWitness,
+)
+from worldkeeper.application.contracts import RecordParentProof
+
+if TYPE_CHECKING:
+    from dungeonmind.infrastructure.postgres.record_add import RecordPreparation
+
+
+class RecordReader(Protocol):
+    """The host binds Core's database, source command and access policy."""
+
+    def __call__(
+        self,
+        *,
+        space_id: str,
+        expected_parent_revision_id: str,
+        entity_ids: frozenset[str],
+        evidence_ref_ids: frozenset[str],
+        source_intent: RecordPublicationIntent,
+    ) -> RecordPreparation: ...
+
+
+@dataclass(frozen=True, slots=True)
+class DungeonMindRecordPreparationAuthority:
+    reader: RecordReader
+    expected_parent_revision_id: str
+    source_intent: RecordPublicationIntent
+
+    def read_change_dependencies(
+        self, space_id: str, *, entity_ids: frozenset[str], evidence_ref_ids: frozenset[str]
+    ) -> PreparationAuthorityWitness:
+        if space_id != self.source_intent.space_id:
+            raise AuthorityIntegrityFailure("source belongs to another space")
+        try:
+            selected = self.reader(
+                space_id=space_id,
+                expected_parent_revision_id=self.expected_parent_revision_id,
+                entity_ids=entity_ids,
+                evidence_ref_ids=evidence_ref_ids,
+                source_intent=self.source_intent,
+            )
+        except PersistenceUnavailableError as exc:
+            raise AuthorityUnavailable("record preparation unavailable") from exc
+        except (PermissionError, DungeonMindError, ValueError) as exc:
+            raise AuthorityIntegrityFailure("record preparation refused") from exc
+
+        parent = selected.parent
+        matches = selected.dependencies
+        lookup = AddLookup(
+            space_id, self.expected_parent_revision_id, entity_ids, frozenset(), evidence_ref_ids
+        )
+        evidence = sorted(matches.evidence, key=lambda item: item.evidence_ref_id)
+        ids = {item.evidence_ref_id for item in evidence}
+        if (
+            not isinstance(parent, RecordRevision)
+            or parent.space_id != space_id
+            or parent.revision_id != self.expected_parent_revision_id
+            or selected.source_intent != self.source_intent
+            or matches.lookup != lookup
+            or matches.assertion_ids
+            or not matches.entity_ids <= entity_ids
+            or not ids <= evidence_ref_ids
+            or len(ids) != len(evidence)
+        ):
+            raise AuthorityIntegrityFailure("record preparation context mismatch")
+        domain, profile = parent.domain_contract_ref, parent.semantic_profile_ref
+        return PreparationAuthorityWitness(
+            space_id=space_id,
+            head_revision_id=parent.revision_id,
+            graph_payload_sha256=None,
+            domain_contract_ref=PreparationAuthorityRef(
+                domain.domain_id, domain.domain_revision, domain.descriptor_sha256
+            ),
+            semantic_profile_ref=PreparationAuthorityRef(
+                profile.profile_id, profile.profile_revision, profile.descriptor_sha256
+            ),
+            durable_entity_ids=tuple(sorted(matches.entity_ids)),
+            evidence_witnesses=tuple(
+                PreparationEvidenceWitness(
+                    evidence_ref_id=item.evidence_ref_id,
+                    source_artifact_id=item.source_artifact_id,
+                    source_revision_id=item.source_revision_id,
+                    evidence_role=item.evidence_role,
+                    locator=item.locator,
+                    uri=item.uri,
+                    source_locator=item.source_locator,
+                    line_ref=item.line_ref,
+                    source_span_ref_id=item.source_span_ref_id,
+                )
+                for item in evidence
+            ),
+            record_parent=RecordParentProof(
+                header_sha256=parent.header_sha256,
+                source_publication_id=self.source_intent.publication_id,
+                source_command_sha256=self.source_intent.command_sha256,
+                source_header_sha256=self.source_intent.header_sha256,
+            ),
+        )
