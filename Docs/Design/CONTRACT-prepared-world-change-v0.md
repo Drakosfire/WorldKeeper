@@ -23,6 +23,21 @@ PreparedWorldChange
   warnings / semantic failures
 ```
 
+## Preparation dependencies
+
+For a reader implementing `read_change_dependencies`, request the durable
+subjects and endpoints, plus the evidence IDs on facts and relationships,
+from one authenticated parent. Local result handles stay within the intent.
+An empty selection requests no records. Refuse missing dependencies and
+reject duplicate or unrequested results. A failed request cannot retry
+through a broader read. Existing readers that only implement
+`read_current_space` keep that interface.
+
+The native snapshot adapter still verifies the complete parent before
+selecting the witnesses. Both paths preserve the snapshot digest, descriptor
+pins and exact compilation. This change does not define a record revision
+proof or alter the prepared format.
+
 ## Prospective references
 
 Each create operation has one `client_op_id` and one exact prospective result

@@ -19,7 +19,12 @@ from worldkeeper.integrations.dungeonmind.vnext_prepare import (
     compute_prepared_plan_digest,
 )
 
-from .authority import GovernedPreparationAuthority, PreparationAuthorityWitness
+from .authority import (
+    AuthorityIntegrityFailure,
+    DependencyPreparationAuthority,
+    GovernedPreparationAuthority,
+    PreparationAuthorityWitness,
+)
 from .contracts import (
     AssertionMetadata,
     AudienceAssertionMetadata,
@@ -129,6 +134,54 @@ def _operation_copy(value: WorldOperation) -> WorldOperation:
     )
 
 
+def _read_dependencies(
+    authority: GovernedPreparationAuthority | DependencyPreparationAuthority,
+    space_id: str,
+    operations: tuple[WorldOperation, ...],
+) -> PreparationAuthorityWitness | None:
+    if not isinstance(authority, DependencyPreparationAuthority):
+        return authority.read_current_space(space_id)
+
+    # Keep validation and refusal ordering in prepare_change. Malformed IDs
+    # must not be passed to the reader or treated as lookup keys.
+    entities: set[str] = set()
+    evidence: set[str] = set()
+
+    def collect(target: set[str], value: str) -> None:
+        if isinstance(value, str) and value.strip():
+            target.add(value)
+
+    for operation in operations:
+        if isinstance(operation, CreateRelationship):
+            for endpoint in (operation.source, operation.target):
+                if isinstance(endpoint, DurableObjectRef):
+                    collect(entities, endpoint.durable_object_id)
+            for key in operation.metadata.evidence_ref_ids:
+                collect(evidence, key)
+        else:
+            if isinstance(operation, UseExisting):
+                collect(entities, operation.durable_object_id)
+            for fact in operation.facts:
+                for key in fact.metadata.evidence_ref_ids:
+                    collect(evidence, key)
+
+    witness = authority.read_change_dependencies(
+        space_id, entity_ids=frozenset(entities), evidence_ref_ids=frozenset(evidence)
+    )
+    if witness is None:
+        return None
+    found = set(witness.durable_entity_ids)
+    references = {item.evidence_ref_id for item in witness.evidence_witnesses}
+    if (
+        not found <= entities
+        or not references <= evidence
+        or len(found) != len(witness.durable_entity_ids)
+        or len(references) != len(witness.evidence_witnesses)
+    ):
+        raise AuthorityIntegrityFailure("unexpected or duplicate preparation dependency")
+    return witness
+
+
 def _domain_ref(witness: PreparationAuthorityWitness) -> AuthorityRef:
     value = witness.domain_contract_ref
     return AuthorityRef(
@@ -153,7 +206,7 @@ class WorldChangePreparer:
     def __init__(
         self,
         *,
-        authority: GovernedPreparationAuthority,
+        authority: GovernedPreparationAuthority | DependencyPreparationAuthority,
         domain_contract: DomainContractDescriptor,
         semantic_profile: SemanticProfileDescriptorV2,
         clock: Callable[[], datetime],
@@ -172,7 +225,7 @@ class WorldChangePreparer:
         if not operations:
             raise InvalidWorldChange("empty_operation_list")
 
-        witness = self._authority.read_current_space(space_id)
+        witness = _read_dependencies(self._authority, space_id, operations)
         if witness is None:
             raise InvalidWorldChange("missing_current_head")
         if witness.space_id != space_id:

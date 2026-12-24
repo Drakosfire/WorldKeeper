@@ -108,6 +108,19 @@ class DungeonMindVNextPreparationAuthority:
         self._repository = repository
 
     def read_current_space(self, space_id: str) -> PreparationAuthorityWitness | None:
+        return self._read_space(space_id, None, None)
+
+    def read_change_dependencies(
+        self, space_id: str, *, entity_ids: frozenset[str], evidence_ref_ids: frozenset[str]
+    ) -> PreparationAuthorityWitness | None:
+        return self._read_space(space_id, entity_ids, evidence_ref_ids)
+
+    def _read_space(
+        self,
+        space_id: str,
+        entity_ids: frozenset[str] | None,
+        evidence_ref_ids: frozenset[str] | None,
+    ) -> PreparationAuthorityWitness | None:
         head = self._read(lambda: self._repository.get_head(space_id))
         if head is None:
             return None
@@ -138,6 +151,12 @@ class DungeonMindVNextPreparationAuthority:
             self._integrity("DungeonMind parsed authority disagrees with its envelope")
         domain_ref = parsed.domain_contract_ref
         profile_ref = parsed.semantic_profile_ref
+        # The snapshot adapter authenticates the complete parent as before.
+        # Project only the named records, including an explicitly empty selection.
+        entities = parsed.entities_by_id
+        evidence_by_id = parsed.evidence_by_id
+        selected_entities = entities.keys() if entity_ids is None else entity_ids
+        selected_evidence = evidence_by_id.keys() if evidence_ref_ids is None else evidence_ref_ids
         return PreparationAuthorityWitness(
             space_id=space_id,
             head_revision_id=parsed.revision_id,
@@ -152,7 +171,7 @@ class DungeonMindVNextPreparationAuthority:
                 revision=profile_ref.profile_revision,
                 descriptor_sha256=profile_ref.descriptor_sha256,
             ),
-            durable_entity_ids=tuple(sorted(parsed.entities_by_id)),
+            durable_entity_ids=tuple(sorted(key for key in selected_entities if key in entities)),
             evidence_witnesses=tuple(
                 PreparationEvidenceWitness(
                     evidence_ref_id=evidence.evidence_ref_id,
@@ -165,8 +184,10 @@ class DungeonMindVNextPreparationAuthority:
                     line_ref=evidence.line_ref,
                     source_span_ref_id=evidence.source_span_ref_id,
                 )
-                for evidence in sorted(
-                    parsed.evidence_by_id.values(), key=lambda item: item.evidence_ref_id
+                for evidence in (
+                    evidence_by_id[key]
+                    for key in sorted(selected_evidence)
+                    if key in evidence_by_id
                 )
             ),
         )
