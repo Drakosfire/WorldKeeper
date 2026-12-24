@@ -75,6 +75,9 @@ class DungeonMindVNextCommitAuthority:
         except (TypeError, ValueError) as exc:
             raise PreparedChangeIntegrityFailure("prepared meaning failed integrity") from exc
 
+        if plan.record_parent is not None:
+            raise PreparedChangeIntegrityFailure("record parent requires record verification")
+
         stored_parent = self._before_commit(
             lambda: self._repository.get_revision(
                 prepared.space_id, prepared.expected_parent_revision_id

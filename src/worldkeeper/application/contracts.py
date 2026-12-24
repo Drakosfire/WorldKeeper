@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, TypeAlias
@@ -216,6 +217,31 @@ class ProspectiveHandle:
 
 
 @dataclass(frozen=True, slots=True)
+class RecordParentProof:
+    """Core's v2 parent and the verified evidence publication in the same space."""
+
+    header_sha256: str
+    source_publication_id: str
+    source_command_sha256: str
+    source_header_sha256: str
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.source_publication_id, str)
+            or not self.source_publication_id.strip()
+            or any(
+                not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value)
+                for value in (
+                    self.header_sha256,
+                    self.source_command_sha256,
+                    self.source_header_sha256,
+                )
+            )
+        ):
+            raise ValueError("invalid record parent proof")
+
+
+@dataclass(frozen=True, slots=True)
 class PreparedWorldChange:
     prepared_change_id: str
     dungeonmind_publication_id: str
@@ -223,7 +249,7 @@ class PreparedWorldChange:
     space_id: str
     producer: str
     expected_parent_revision_id: str
-    parent_graph_payload_sha256: str
+    parent_graph_payload_sha256: str | None
     domain_contract_ref: AuthorityRef
     semantic_profile_ref: AuthorityRef
     evidence_witnesses: tuple[PreparedEvidenceWitness, ...]
@@ -233,6 +259,7 @@ class PreparedWorldChange:
     warnings: tuple[str, ...] = ()
     _domain_contract_json: str = field(repr=False, default="")
     _semantic_profile_json: str = field(repr=False, default="")
+    record_parent: RecordParentProof | None = None
 
 
 @dataclass(frozen=True, slots=True)

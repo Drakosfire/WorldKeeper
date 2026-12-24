@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
-    from .contracts import PreparedWorldChange
+    from .contracts import PreparedWorldChange, RecordParentProof
 
 
 class AuthorityIntegrityFailure(RuntimeError):
@@ -112,11 +112,12 @@ class PreparationAuthorityWitness:
 
     space_id: str
     head_revision_id: str
-    graph_payload_sha256: str
+    graph_payload_sha256: str | None
     domain_contract_ref: PreparationAuthorityRef
     semantic_profile_ref: PreparationAuthorityRef
     durable_entity_ids: tuple[str, ...]
     evidence_witnesses: tuple[PreparationEvidenceWitness, ...]
+    record_parent: RecordParentProof | None = None
 
 
 class GovernedPreparationAuthority(Protocol):

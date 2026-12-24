@@ -81,7 +81,9 @@ from worldkeeper.application.contracts import (
     CreateRelationship,
     DurableObjectRef,
     LiteralFactValue,
+    PreparedEvidenceWitness,
     PreparedWorldChange,
+    RecordParentProof,
     ResultOf,
     TemporalScope,
     TermRefFactValue,
@@ -220,9 +222,11 @@ class DungeonMindPreparedProspectivePlan:
     domain_contract: DomainContractDescriptor
     semantic_profile: SemanticProfileDescriptorV2
     publication_id: str
-    parent_graph_payload_sha256: str
+    parent_graph_payload_sha256: str | None
     domain_contract_ref: AuthorityRef
     semantic_profile_ref: AuthorityRef
+    record_parent: RecordParentProof | None = None
+    record_evidence: tuple[PreparedEvidenceWitness, ...] = ()
 
 
 def _stable_id(prepared_id: str, role: str, client_op_id: str) -> str:
@@ -291,6 +295,22 @@ def _entity_operand(value: DurableObjectRef | ResultOf) -> EntityOperand:
 
 
 def _plan_payload(plan: DungeonMindPreparedProspectivePlan) -> dict[str, object]:
+    # Keep the original snapshot plan byte-for-byte compatible. A record
+    # header never occupies the legacy full-graph digest field.
+    parent: dict[str, object]
+    if plan.record_parent is None:
+        if not plan.parent_graph_payload_sha256 or plan.record_evidence:
+            raise ValueError("missing snapshot parent proof")
+        parent = {"parent_graph_payload_sha256": plan.parent_graph_payload_sha256}
+    else:
+        if plan.parent_graph_payload_sha256 is not None or not isinstance(
+            plan.record_parent, RecordParentProof
+        ):
+            raise ValueError("ambiguous record parent proof")
+        parent = {
+            "record_parent_v2": asdict(plan.record_parent),
+            "record_evidence": [asdict(item) for item in plan.record_evidence],
+        }
     return {
         "publication_id": plan.publication_id,
         "prospective_contribution": plan.prospective_contribution.model_dump(mode="json"),
@@ -300,7 +320,7 @@ def _plan_payload(plan: DungeonMindPreparedProspectivePlan) -> dict[str, object]
             "created_at": plan.publication.created_at.isoformat(),
             "expected_parent_revision_id": plan.publication.expected_parent_revision_id,
         },
-        "parent_graph_payload_sha256": plan.parent_graph_payload_sha256,
+        **parent,
         "domain_contract_ref": asdict(plan.domain_contract_ref),
         "semantic_profile_ref": asdict(plan.semantic_profile_ref),
         "domain_contract": plan.domain_contract.model_dump(mode="json"),
@@ -408,6 +428,8 @@ def _compile_prepared_change_to_dungeonmind(
         ),
         publication_id=prepared.dungeonmind_publication_id,
         parent_graph_payload_sha256=prepared.parent_graph_payload_sha256,
+        record_parent=prepared.record_parent,
+        record_evidence=prepared.evidence_witnesses if prepared.record_parent else (),
         domain_contract_ref=prepared.domain_contract_ref,
         semantic_profile_ref=prepared.semantic_profile_ref,
     )
