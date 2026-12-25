@@ -125,6 +125,14 @@ It accepts one scoped read with matching IDs and returns a record proof.
 A failed read cannot fall back to a broader graph. The host retains access
 policy and session ownership. Preparation does not dispatch a write.
 
+An edit citing one earlier v2 text passage can instead supply Core's
+`RecordAdmissionUse` for both preparation and confirmation. Bind the
+selection to the reviewed parent revision. Its source publication can
+precede that parent. WorldKeeper requires the same World, parent,
+admission, evidence ID, artifact and source revision as the sealed plan.
+Core checks the original request and source intent under the writer locks.
+The host must authorize the exact contribution, endpoints and passage.
+
 ## Native record confirmation
 
 Use `DungeonMindRecordCommitAuthority` with the original authorized source
@@ -164,6 +172,8 @@ result bindings used for confirmation. The returned `WithdrawnChange`
 pairs that historical commit with the withdrawal epoch. It supports
 journal recovery, including a lost reply. Keep the result IDs internal.
 
+For a referenced passage keep the original selection and receipt.
+Core requires separate historical authorization after withdrawal.
 A missing result cannot authorize dispatch. Access denial, an active
 source or a damaged proof cannot establish a withdrawn save. Never use
 this method to prepare a change or to establish current visibility.

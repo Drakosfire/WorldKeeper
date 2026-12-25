@@ -321,7 +321,8 @@ def test_only_a_definite_locked_link_refusal_can_reject_the_connection(pending, 
     assert command.calls == ["plan", "dispatch"]
 
 
-def test_link_admission_is_bound_to_the_same_command_as_the_review(monkeypatch):
+@pytest.fixture
+def record_driver(monkeypatch):
     import sys
     from types import SimpleNamespace
 
@@ -331,6 +332,19 @@ def test_link_admission_is_bound_to_the_same_command_as_the_review(monkeypatch):
         "dungeonmind.infrastructure.postgres.record_add",
         SimpleNamespace(RecordAddCommand=SimpleNamespace),
     )
+
+    class Passage(SimpleNamespace):
+        pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "dungeonmind.infrastructure.postgres.record_admission",
+        SimpleNamespace(RecordAdmissionUse=Passage),
+    )
+    return Passage
+
+
+def test_link_admission_is_bound_to_the_same_command_as_the_review(record_driver):
     prepared = _prepare(graph_payload_sha256=None, record_parent=PROOF)
     gate = object()
     authority = replace(_authority(), link_admission=gate)
@@ -340,3 +354,32 @@ def test_link_admission_is_bound_to_the_same_command_as_the_review(monkeypatch):
     assert command.expected_parent_header_sha256 == PROOF.header_sha256
     assert command.publication.expected_parent_revision_id == prepared.expected_parent_revision_id
     assert _authority()._command(prepared).link_admission is None
+
+
+def test_passage_requires_the_exact_reviewed_parent_and_source(record_driver):
+    from types import SimpleNamespace
+
+    prepared = _prepare(graph_payload_sha256=None, record_parent=PROOF)
+    (witness,) = prepared.evidence_witnesses
+    fields = {
+        "space_id": prepared.space_id,
+        "revision_id": prepared.expected_parent_revision_id,
+        "admission_id": PROOF.source_publication_id,
+        "evidence_ref_id": witness.evidence_ref_id,
+        "source_artifact_id": witness.source_artifact_id,
+        "source_revision_id": witness.source_revision_id,
+    }
+    source = record_driver(selection=SimpleNamespace(**fields))
+    command = replace(_authority(), source=source)._command(prepared)
+    assert command.source is source
+    assert command.expected_parent_header_sha256 == PROOF.header_sha256
+    assert command.source_intent == RecordPublicationIntent(
+        prepared.space_id,
+        PROOF.source_publication_id,
+        PROOF.source_command_sha256,
+        PROOF.source_header_sha256,
+    )
+    for field in fields:
+        changed = record_driver(selection=SimpleNamespace(**{**fields, field: "other"}))
+        with pytest.raises(PreparedChangeIntegrityFailure, match="passage differs"):
+            replace(_authority(), source=changed)._command(prepared)

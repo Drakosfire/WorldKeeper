@@ -44,6 +44,7 @@ from worldkeeper.integrations.dungeonmind.vnext_prepare import (
 if TYPE_CHECKING:
     from dungeonmind.infrastructure.postgres.database import PostgresDatabase
     from dungeonmind.infrastructure.postgres.record_add import RecordAddCommand
+    from dungeonmind.infrastructure.postgres.record_admission import RecordAdmissionUse
     from dungeonmind.infrastructure.postgres.record_neighborhood import (
         RecordConnectedAdmission,
         RecordLinkAdmission,
@@ -72,7 +73,7 @@ class WithdrawnChange:
 @dataclass(frozen=True, slots=True)
 class DungeonMindRecordCommitAuthority:
     database: PostgresDatabase
-    source: RecordSourceCommand
+    source: RecordSourceCommand | RecordAdmissionUse
     authorize: Callable[[Any, _Contribution], bool]
     link_admission: RecordLinkAdmission | RecordConnectedAdmission | None = None
 
@@ -86,6 +87,24 @@ class DungeonMindRecordCommitAuthority:
             raise PreparedChangeIntegrityFailure("expected a reviewed record parent")
         # The optional driver is needed only by this concrete Core adapter.
         from dungeonmind.infrastructure.postgres.record_add import RecordAddCommand
+        from dungeonmind.infrastructure.postgres.record_admission import RecordAdmissionUse
+
+        if isinstance(self.source, RecordAdmissionUse):
+            pin = self.source.selection
+            if (
+                pin.space_id != prepared.space_id
+                or pin.revision_id != prepared.expected_parent_revision_id
+                or pin.admission_id != proof.source_publication_id
+                or len(prepared.evidence_witnesses) != 1
+            ):
+                raise PreparedChangeIntegrityFailure("passage differs from reviewed source")
+            (witness,) = prepared.evidence_witnesses
+            if (
+                pin.evidence_ref_id != witness.evidence_ref_id
+                or pin.source_artifact_id != witness.source_artifact_id
+                or pin.source_revision_id != witness.source_revision_id
+            ):
+                raise PreparedChangeIntegrityFailure("passage differs from reviewed evidence")
 
         return RecordAddCommand(
             contribution=plan.prospective_contribution,
