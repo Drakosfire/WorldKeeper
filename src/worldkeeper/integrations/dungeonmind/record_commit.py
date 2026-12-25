@@ -11,6 +11,7 @@ from dungeonmind.application.vnext.errors import (
     KnowledgePublicationOutcomeUnknownError,
     KnowledgeStaleParentRevisionError,
 )
+from dungeonmind.application.vnext.record_add import RecordLinkAdmissionDenied
 from dungeonmind.application.vnext.record_publication import RecordPublicationIntent
 from dungeonmind.contracts.vnext.native_source import NativeSourceAdmissionReceiptV2
 from dungeonmind.contracts.vnext.prospective import (
@@ -43,9 +44,14 @@ from worldkeeper.integrations.dungeonmind.vnext_prepare import (
 if TYPE_CHECKING:
     from dungeonmind.infrastructure.postgres.database import PostgresDatabase
     from dungeonmind.infrastructure.postgres.record_add import RecordAddCommand
+    from dungeonmind.infrastructure.postgres.record_neighborhood import RecordLinkAdmission
     from dungeonmind.infrastructure.postgres.record_source import RecordSourceCommand
 
 _Contribution = ProspectiveKnowledgeContribution | ProspectiveKnowledgeContributionV2
+
+
+class RecordLinkRefused(RuntimeError):
+    """Core checked the locked parent and declined a new connection."""
 
 
 class RecordLookupUnavailable(RuntimeError):
@@ -65,6 +71,7 @@ class DungeonMindRecordCommitAuthority:
     database: PostgresDatabase
     source: RecordSourceCommand
     authorize: Callable[[Any, _Contribution], bool]
+    link_admission: RecordLinkAdmission | None = None
 
     def _command(self, prepared: PreparedWorldChange) -> RecordAddCommand:
         try:
@@ -93,6 +100,7 @@ class DungeonMindRecordCommitAuthority:
             ),
             authorize=self.authorize,
             expected_parent_header_sha256=proof.header_sha256,
+            link_admission=self.link_admission,
         )
 
     def _plan(
@@ -194,6 +202,8 @@ class DungeonMindRecordCommitAuthority:
         uncertain = False
         try:
             command.dispatch(self.database, intent)
+        except RecordLinkAdmissionDenied as exc:
+            raise RecordLinkRefused("connection no longer available") from exc
         except KnowledgeStaleParentRevisionError as exc:
             raise PreparedChangeStale(str(exc)) from exc
         except KnowledgePublicationIdempotencyConflictError as exc:
