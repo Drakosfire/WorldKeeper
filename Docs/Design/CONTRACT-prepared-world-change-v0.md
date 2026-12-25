@@ -198,3 +198,17 @@ reviewed roles and entity IDs, check them during preparation and pass
 the same policy into confirmation. The record command carries both
 the passage and the policy. Core checks the outgoing links and current
 target visibility under lock. A passage alone grants no target access.
+
+### Original admissions in a converted World
+
+Use Core's verified `ConvertedPassageIntent` and the authorized selection
+together. A distinct `ConvertedPassageProof` seals the original admission,
+selected evidence, authority epoch and exact typed parent. The parent can
+be the last converted revision or a newer record revision. A source command
+cannot substitute for a selection. Keep the original admission receipt
+for historical recovery after withdrawal. Only the new edit produces a
+record child and requires the usual verified record commit.
+
+This proof has its own plan field. Existing snapshot and ordinary record
+plan digests remain unchanged. The coordinator never publishes a second
+source and cannot infer permission to read or use the selected passage.
