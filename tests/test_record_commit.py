@@ -1,0 +1,179 @@
+"""Distinguish lost dispatch replies, unavailable verification and conflicting readback."""
+
+from dataclasses import replace
+
+import pytest
+from dungeonmind.application.vnext.errors import (
+    KnowledgePublicationIdempotencyConflictError,
+    KnowledgeStaleParentRevisionError,
+)
+from dungeonmind.application.vnext.record_publication import RecordPublicationIntent
+from dungeonmind.contracts.vnext.prospective import (
+    KnowledgeProspectivePublicationResult,
+    ProspectiveResultBinding,
+)
+from dungeonmind.domain.errors import PersistenceUnavailableError
+
+from test_record_parent_proof import PROOF, _prepare
+from worldkeeper.application.commit import (
+    CommitAuthorityIntegrityFailure,
+    CommittedChangeOutcomeUnknown,
+    CommittedChangeVerificationIntegrityFailure,
+    CommittedChangeVerificationUnavailable,
+    PreparedChangeConflict,
+    PreparedChangeIntegrityFailure,
+    PreparedChangeStale,
+    WorldChangeCommitter,
+)
+from worldkeeper.integrations.dungeonmind.record_commit import DungeonMindRecordCommitAuthority
+
+
+class Command:
+    def __init__(self, prepared):
+        self.intent = RecordPublicationIntent(
+            prepared.space_id, prepared.prepared_change_id, "4" * 64, "5" * 64
+        )
+        self.result = KnowledgeProspectivePublicationResult(
+            space_id=prepared.space_id,
+            publication_id=prepared.prepared_change_id,
+            prospective_request_sha256=self.intent.command_sha256,
+            published_revision_id=self.intent.expected_published_revision_id,
+            results=[
+                ProspectiveResultBinding(
+                    client_op_id="npc-7", result_kind="entity", durable_id="ent:person"
+                ),
+                ProspectiveResultBinding(
+                    client_op_id="rel-4", result_kind="assertion", durable_id="asrt:link"
+                ),
+            ],
+        )
+        self.dispatch_error = None
+        self.offline = False
+        self.calls = []
+
+    def prepare(self, db):
+        self.calls.append("plan")
+        return self.intent
+
+    def dispatch(self, db, intent):
+        assert intent == self.intent
+        self.calls.append("dispatch")
+        if self.dispatch_error:
+            raise self.dispatch_error
+
+    def read(self, db, intent):
+        assert intent == self.intent
+        self.calls.append("read")
+        if self.offline:
+            raise PersistenceUnavailableError("lost connection")
+        return self.result
+
+
+def _authority():
+    return DungeonMindRecordCommitAuthority(object(), object(), lambda *_: True)
+
+
+@pytest.fixture
+def pending(monkeypatch):
+    prepared = _prepare(graph_payload_sha256=None, record_parent=PROOF)
+    command = Command(prepared)
+    monkeypatch.setattr(DungeonMindRecordCommitAuthority, "_command", lambda *_: command)
+    return prepared, command, WorldChangeCommitter(_authority()).commit_prepared_change
+
+
+def test_snapshot_and_altered_plans_cannot_reach_the_record_writer():
+    with pytest.raises(PreparedChangeIntegrityFailure, match="reviewed record"):
+        _authority().commit_and_verify(_prepare())
+    original = _prepare(graph_payload_sha256=None, record_parent=PROOF)
+    with pytest.raises(PreparedChangeIntegrityFailure, match="prepared meaning"):
+        _authority().commit_and_verify(replace(original, expected_parent_revision_id="other"))
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_verified_bindings_after_dispatch_or_lost_reply(pending, lost):
+    prepared, command, commit = pending
+    if lost:
+        command.dispatch_error = PersistenceUnavailableError("lost reply")
+    saved = commit(prepared, "owner")
+    assert command.calls == ["plan", "dispatch", "read"]
+    assert saved.child_graph_payload_sha256 is None
+    assert saved.record_child.header_sha256 == command.intent.header_sha256
+    assert saved.record_child.command_sha256 == command.intent.command_sha256
+    assert saved.object_results[0].durable_object_id == "ent:person"
+    assert saved.assertion_results[0].semantic_role == "relationship"
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_uncertain_outcome_is_never_a_save_without_readback(pending, offline):
+    prepared, command, commit = pending
+    command.dispatch_error = PersistenceUnavailableError("lost reply")
+    command.offline = offline
+    command.result = None
+    with pytest.raises(CommittedChangeOutcomeUnknown) as error:
+        commit(prepared, "owner")
+    assert (
+        error.value.expected_published_revision_id == command.intent.expected_published_revision_id
+    )
+    assert error.value.publication_id == prepared.prepared_change_id
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "space_id",
+        "published_revision_id",
+        "publication_id",
+        "prospective_request_sha256",
+        "status",
+        "missing",
+        "offline",
+    ],
+)
+def test_successful_dispatch_still_requires_verified_readback(pending, field):
+    prepared, command, commit = pending
+    if field == "missing":
+        command.result = None
+    elif field == "offline":
+        command.offline = True
+    else:
+        command.result = command.result.model_copy(update={field: "other"})
+    error = (
+        CommittedChangeVerificationUnavailable
+        if command.offline
+        else CommittedChangeVerificationIntegrityFailure
+    )
+    with pytest.raises(error) as failure:
+        commit(prepared, "owner")
+    assert failure.value.child_revision_id == command.intent.expected_published_revision_id
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_stale_or_conflicting_requests_stop_before_result_read(pending, conflict):
+    prepared, command, commit = pending
+    if conflict:
+        command.dispatch_error = KnowledgePublicationIdempotencyConflictError(
+            space_id=prepared.space_id, publication_id=prepared.prepared_change_id
+        )
+    else:
+        command.dispatch_error = KnowledgeStaleParentRevisionError(
+            space_id=prepared.space_id,
+            expected_parent_revision_id=prepared.expected_parent_revision_id,
+            actual_head_revision_id="other",
+        )
+    with pytest.raises(PreparedChangeConflict if conflict else PreparedChangeStale):
+        commit(prepared, "owner")
+    assert command.calls == ["plan", "dispatch"]
+
+
+def test_committer_rejects_mixed_or_mismatched_proofs(pending):
+    prepared, _, _ = pending
+    witness = _authority().commit_and_verify(prepared)
+    for damage in (
+        dict(child_revision_id="other"),
+        dict(record_child=None),
+        dict(child_graph_payload_sha256="a" * 64),
+    ):
+        with pytest.raises(CommitAuthorityIntegrityFailure, match="record child proof"):
+            WorldChangeCommitter._validate_witness(prepared, replace(witness, **damage))
+    with pytest.raises(CommitAuthorityIntegrityFailure, match="snapshot child proof"):
+        WorldChangeCommitter._validate_witness(_prepare(), witness)

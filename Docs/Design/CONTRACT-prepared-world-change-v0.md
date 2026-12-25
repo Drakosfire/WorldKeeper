@@ -124,3 +124,17 @@ parent and the original source intent to `DungeonMindRecordPreparationAuthority`
 It accepts one scoped read with matching IDs and returns a record proof.
 A failed read cannot fall back to a broader graph. The host retains access
 policy and session ownership. Preparation does not dispatch a write.
+
+## Native record confirmation
+
+Use `DungeonMindRecordCommitAuthority` with the original authorized source
+command, database and creation policy. The adapter recompiles the sealed
+plan, passes the exact source and parent pins to Core, then reconciles the
+operation through Core's independent readback. The PostgreSQL adapter
+requires DungeonMind's postgres extra in the host.
+
+A verified result carries `record_child` with the header and command
+digests. The graph digest remains absent. A lost dispatch reply may resolve
+through exact readback. If it cannot, return an unknown outcome for that
+operation. After an acknowledged commit, distinguish unavailable verification
+from integrity failure. None of these errors exposes usable object IDs.
