@@ -38,8 +38,23 @@ in the change.
 
 The native snapshot adapter still verifies the complete parent before
 selecting the witnesses. Both paths preserve the snapshot digest, descriptor
-pins and exact compilation. This change does not define a record revision
-proof or alter the prepared format.
+pins and exact compilation.
+
+### Record parents
+
+An authorized record reader can supply a `RecordParentProof` instead of a
+snapshot digest. Keep the exact space and expected parent ID. Seal the
+full v2 header digest, the source publication ID and its command and
+header digests, plus the selected evidence witnesses. The source can
+precede the current parent when a subsequent edit uses that evidence.
+Use the `record_parent_v2` key in the compiled plan and leave the
+snapshot digest absent. Reject a missing or mixed proof. Legacy plan
+digests stay unchanged.
+
+Only a record-aware committer may dispatch that plan. It must recheck
+the pinned source and parent through DungeonMind and independently verify
+the exact child, publication and result bindings before returning success.
+The snapshot committer refuses record plans before repository access.
 
 ## Prospective references
 

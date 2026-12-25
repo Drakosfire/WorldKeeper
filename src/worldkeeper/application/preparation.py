@@ -289,6 +289,7 @@ class WorldChangePreparer:
             producer=producer,
             expected_parent_revision_id=witness.head_revision_id,
             parent_graph_payload_sha256=witness.graph_payload_sha256,
+            record_parent=witness.record_parent,
             domain_contract_ref=_domain_ref(witness),
             semantic_profile_ref=_profile_ref(witness),
             evidence_witnesses=tuple(
