@@ -7,6 +7,7 @@ from dungeonmind.application.vnext.errors import (
     KnowledgePublicationIdempotencyConflictError,
     KnowledgeStaleParentRevisionError,
 )
+from dungeonmind.application.vnext.record_add import RecordLinkAdmissionDenied
 from dungeonmind.application.vnext.record_publication import RecordPublicationIntent
 from dungeonmind.contracts.vnext.prospective import (
     KnowledgeProspectivePublicationResult,
@@ -27,6 +28,7 @@ from worldkeeper.application.commit import (
 )
 from worldkeeper.integrations.dungeonmind.record_commit import (
     DungeonMindRecordCommitAuthority,
+    RecordLinkRefused,
     RecordLookupUnavailable,
 )
 
@@ -301,3 +303,40 @@ def test_withdrawn_lookup_rejects_snapshot_and_altered_plan_before_core():
     for invalid in [_prepare(), replace(original, expected_parent_revision_id="other")]:
         with pytest.raises(PreparedChangeIntegrityFailure):
             _authority().read_withdrawn_change(invalid, source_receipt=object())
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RecordLinkAdmissionDenied("hidden"), RecordLinkRefused),
+        (PermissionError("access changed"), CommitAuthorityIntegrityFailure),
+    ],
+)
+def test_only_a_definite_locked_link_refusal_can_reject_the_connection(pending, error, expected):
+    prepared, command, commit = pending
+    command.dispatch_error = error
+    with pytest.raises(expected) as failure:
+        commit(prepared, "owner")
+    assert str(error) not in str(failure.value)
+    assert command.calls == ["plan", "dispatch"]
+
+
+def test_link_admission_is_bound_to_the_same_command_as_the_review(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    # The coordinator package also runs without the optional PostgreSQL driver.
+    monkeypatch.setitem(
+        sys.modules,
+        "dungeonmind.infrastructure.postgres.record_add",
+        SimpleNamespace(RecordAddCommand=SimpleNamespace),
+    )
+    prepared = _prepare(graph_payload_sha256=None, record_parent=PROOF)
+    gate = object()
+    authority = replace(_authority(), link_admission=gate)
+    command = authority._command(prepared)
+    assert command.link_admission is gate
+    assert command.authorize is authority.authorize and command.source is authority.source
+    assert command.expected_parent_header_sha256 == PROOF.header_sha256
+    assert command.publication.expected_parent_revision_id == prepared.expected_parent_revision_id
+    assert _authority()._command(prepared).link_admission is None

@@ -167,3 +167,17 @@ journal recovery, including a lost reply. Keep the result IDs internal.
 A missing result cannot authorize dispatch. Access denial, an active
 source or a damaged proof cannot establish a withdrawn save. Never use
 this method to prepare a change or to establish current visibility.
+
+### Confirming a scoped connection
+
+Supply Core's `RecordLinkAdmission` to the record commit authority for
+a single reviewed link requiring visible endpoints. This live policy is
+separate from the sealed intent. Core applies it to the actual planned
+edge under its publication locks, after checking for a prior receipt.
+Historical recovery still requires the original authorized change and
+source and does not create an edge.
+
+Only a definite refusal from that locked selection yields
+`RecordLinkRefused`. It gives no information about individual endpoints.
+A general access failure, stale parent, conflicting identity or lost
+reply retains its existing classification.
