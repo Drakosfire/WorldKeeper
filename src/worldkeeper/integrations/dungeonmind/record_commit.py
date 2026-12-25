@@ -44,7 +44,10 @@ from worldkeeper.integrations.dungeonmind.vnext_prepare import (
 if TYPE_CHECKING:
     from dungeonmind.infrastructure.postgres.database import PostgresDatabase
     from dungeonmind.infrastructure.postgres.record_add import RecordAddCommand
-    from dungeonmind.infrastructure.postgres.record_neighborhood import RecordLinkAdmission
+    from dungeonmind.infrastructure.postgres.record_neighborhood import (
+        RecordConnectedAdmission,
+        RecordLinkAdmission,
+    )
     from dungeonmind.infrastructure.postgres.record_source import RecordSourceCommand
 
 _Contribution = ProspectiveKnowledgeContribution | ProspectiveKnowledgeContributionV2
@@ -71,7 +74,7 @@ class DungeonMindRecordCommitAuthority:
     database: PostgresDatabase
     source: RecordSourceCommand
     authorize: Callable[[Any, _Contribution], bool]
-    link_admission: RecordLinkAdmission | None = None
+    link_admission: RecordLinkAdmission | RecordConnectedAdmission | None = None
 
     def _command(self, prepared: PreparedWorldChange) -> RecordAddCommand:
         try:
