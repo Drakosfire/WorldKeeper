@@ -191,3 +191,10 @@ Only a definite refusal from that locked selection yields
 `RecordLinkRefused`. It gives no information about individual endpoints.
 A general access failure, stale parent, conflicting identity or lost
 reply retains its existing classification.
+
+For a statement with named targets, supply Core's `RecordTargetAdmission`
+alongside the selected passage. Construct the target pairs from the
+reviewed roles and entity IDs, check them during preparation and pass
+the same policy into confirmation. The record command carries both
+the passage and the policy. Core checks the outgoing links and current
+target visibility under lock. A passage alone grants no target access.

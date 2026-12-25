@@ -370,7 +370,9 @@ def test_passage_requires_the_exact_reviewed_parent_and_source(record_driver):
         "source_revision_id": witness.source_revision_id,
     }
     source = record_driver(selection=SimpleNamespace(**fields))
-    command = replace(_authority(), source=source)._command(prepared)
+    gate = object()
+    command = replace(_authority(), source=source, link_admission=gate)._command(prepared)
+    assert command.link_admission is gate
     assert command.source is source
     assert command.expected_parent_header_sha256 == PROOF.header_sha256
     assert command.source_intent == RecordPublicationIntent(

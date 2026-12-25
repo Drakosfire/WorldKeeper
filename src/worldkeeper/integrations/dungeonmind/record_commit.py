@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from dungeonmind.infrastructure.postgres.record_neighborhood import (
         RecordConnectedAdmission,
         RecordLinkAdmission,
+        RecordTargetAdmission,
     )
     from dungeonmind.infrastructure.postgres.record_source import RecordSourceCommand
 
@@ -75,7 +76,9 @@ class DungeonMindRecordCommitAuthority:
     database: PostgresDatabase
     source: RecordSourceCommand | RecordAdmissionUse
     authorize: Callable[[Any, _Contribution], bool]
-    link_admission: RecordLinkAdmission | RecordConnectedAdmission | None = None
+    link_admission: (
+        RecordLinkAdmission | RecordConnectedAdmission | RecordTargetAdmission | None
+    ) = None
 
     def _command(self, prepared: PreparedWorldChange) -> RecordAddCommand:
         try:
