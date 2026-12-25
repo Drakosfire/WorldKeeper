@@ -212,3 +212,10 @@ record child and requires the usual verified record commit.
 This proof has its own plan field. Existing snapshot and ordinary record
 plan digests remain unchanged. The coordinator never publishes a second
 source and cannot infer permission to read or use the selected passage.
+
+For an existing evidence extension in a converted World, pass Core's
+`ConvertedExtensionIntent`. The `ConvertedExtensionProof` seals both the
+original admission and the extension that introduced the span. Its
+`converted_extension_v1` digest field is distinct from the original
+passage proof. Confirmation requires the same extension ID on the
+authorized selection. Keep the original receipt for withdrawal recovery.

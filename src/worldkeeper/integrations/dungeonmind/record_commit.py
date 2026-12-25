@@ -6,7 +6,10 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
-from dungeonmind.application.vnext.converted_passage import ConvertedPassageIntent
+from dungeonmind.application.vnext.converted_passage import (
+    ConvertedExtensionIntent,
+    ConvertedPassageIntent,
+)
 from dungeonmind.application.vnext.errors import (
     KnowledgePublicationIdempotencyConflictError,
     KnowledgePublicationOutcomeUnknownError,
@@ -37,6 +40,7 @@ from worldkeeper.application.commit import (
     WorldChangeCommitter,
 )
 from worldkeeper.application.contracts import (
+    ConvertedExtensionProof,
     ConvertedPassageProof,
     PreparedWorldChange,
     RecordChildProof,
@@ -107,7 +111,10 @@ class DungeonMindRecordCommitAuthority:
                 raise PreparedChangeIntegrityFailure(
                     "converted passage requires original selection"
                 )
-            intent = ConvertedPassageIntent(**asdict(proof))
+            if isinstance(proof, ConvertedExtensionProof):
+                intent = ConvertedExtensionIntent(**asdict(proof))
+            else:
+                intent = ConvertedPassageIntent(**asdict(proof))
             header = None
         else:
             intent = RecordPublicationIntent(
@@ -120,10 +127,14 @@ class DungeonMindRecordCommitAuthority:
 
         if isinstance(self.source, RecordAdmissionUse):
             pin = self.source.selection
+            extension_id = (
+                proof.extension_id if isinstance(proof, ConvertedExtensionProof) else None
+            )
             if (
                 pin.space_id != prepared.space_id
                 or pin.revision_id != prepared.expected_parent_revision_id
                 or pin.admission_id != intent.publication_id
+                or getattr(pin, "extension_id", None) != extension_id
                 or len(prepared.evidence_witnesses) != 1
             ):
                 raise PreparedChangeIntegrityFailure("passage differs from reviewed source")

@@ -280,6 +280,25 @@ class ConvertedPassageProof:
 
 
 @dataclass(frozen=True, slots=True)
+class ConvertedExtensionProof(ConvertedPassageProof):
+    """A distinct extension publication supplied the reviewed evidence."""
+
+    extension_id: str
+    extension_sha256: str
+
+    def __post_init__(self) -> None:
+        ConvertedPassageProof.__post_init__(self)
+        if (
+            not isinstance(self.extension_id, str)
+            or not self.extension_id.strip()
+            or self.extension_id == self.publication_id
+            or not isinstance(self.extension_sha256, str)
+            or not re.fullmatch("[0-9a-f]{64}", self.extension_sha256)
+        ):
+            raise ValueError("invalid converted extension proof")
+
+
+@dataclass(frozen=True, slots=True)
 class PreparedWorldChange:
     prepared_change_id: str
     dungeonmind_publication_id: str

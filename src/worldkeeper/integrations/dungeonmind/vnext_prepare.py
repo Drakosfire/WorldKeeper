@@ -77,6 +77,7 @@ from worldkeeper.application.contracts import (
     AssertionMetadata,
     AudienceAssertionMetadata,
     AuthorityRef,
+    ConvertedExtensionProof,
     ConvertedPassageProof,
     CreateObject,
     CreateRelationship,
@@ -310,8 +311,13 @@ def _plan_payload(plan: DungeonMindPreparedProspectivePlan) -> dict[str, object]
             or proof.evidence_ref_id != plan.record_evidence[0].evidence_ref_id
         ):
             raise ValueError("ambiguous converted passage proof")
+        tag = (
+            "converted_extension_v1"
+            if isinstance(proof, ConvertedExtensionProof)
+            else "converted_passage_v1"
+        )
         parent = {
-            "converted_passage_v1": asdict(proof),
+            tag: asdict(proof),
             "record_evidence": [asdict(item) for item in plan.record_evidence],
         }
     else:

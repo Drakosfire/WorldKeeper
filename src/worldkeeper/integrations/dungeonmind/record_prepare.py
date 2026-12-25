@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Protocol
 
-from dungeonmind.application.vnext.converted_passage import ConvertedPassageIntent
+from dungeonmind.application.vnext.converted_passage import (
+    ConvertedExtensionIntent,
+    ConvertedPassageIntent,
+)
 from dungeonmind.application.vnext.record_add import AddLookup
 from dungeonmind.application.vnext.record_publication import RecordPublicationIntent
 from dungeonmind.application.vnext.record_revision import RecordRevision
@@ -20,7 +23,11 @@ from worldkeeper.application.authority import (
     PreparationAuthorityWitness,
     PreparationEvidenceWitness,
 )
-from worldkeeper.application.contracts import ConvertedPassageProof, RecordParentProof
+from worldkeeper.application.contracts import (
+    ConvertedExtensionProof,
+    ConvertedPassageProof,
+    RecordParentProof,
+)
 
 if TYPE_CHECKING:
     from dungeonmind.infrastructure.postgres.record_add import RecordPreparation
@@ -97,7 +104,10 @@ class DungeonMindRecordPreparationAuthority:
             ):
                 raise AuthorityIntegrityFailure("converted passage selection mismatch")
             try:
-                proof = ConvertedPassageProof(**asdict(intent))
+                if isinstance(intent, ConvertedExtensionIntent):
+                    proof = ConvertedExtensionProof(**asdict(intent))
+                else:
+                    proof = ConvertedPassageProof(**asdict(intent))
             except ValueError as exc:
                 raise AuthorityIntegrityFailure("converted passage proof invalid") from exc
         else:

@@ -4,7 +4,10 @@ from dataclasses import asdict, replace
 from types import SimpleNamespace
 
 import pytest
-from dungeonmind.application.vnext.converted_passage import ConvertedPassageIntent
+from dungeonmind.application.vnext.converted_passage import (
+    ConvertedExtensionIntent,
+    ConvertedPassageIntent,
+)
 from dungeonmind.contracts.vnext.knowledge import KnowledgeRevision
 from dungeonmind.domain.canonical import canonical_sha256
 
@@ -14,7 +17,7 @@ from test_record_commit import record_driver as record_driver
 from test_record_preparation import selection
 from worldkeeper.application.authority import AuthorityIntegrityFailure
 from worldkeeper.application.commit import PreparedChangeIntegrityFailure
-from worldkeeper.application.contracts import ConvertedPassageProof
+from worldkeeper.application.contracts import ConvertedExtensionProof, ConvertedPassageProof
 from worldkeeper.integrations.dungeonmind.record_prepare import (
     DungeonMindRecordPreparationAuthority,
 )
@@ -118,5 +121,68 @@ def test_converted_passage_binds_original_command(converted_parent, record_drive
 def test_converted_selection_refuses_changed_inputs(change):
     selected = _selected(True)
     selected.source_intent = replace(selected.source_intent, **change)
+    with pytest.raises(AuthorityIntegrityFailure):
+        _prepare(selected)
+
+
+@pytest.mark.parametrize("converted_parent", [True, False])
+def test_extension_identity_cannot_be_added_removed_or_changed(converted_parent, record_driver):
+    selected = _selected(converted_parent)
+    prior = _prepare(selected)
+    selected.source_intent = ConvertedExtensionIntent(
+        **asdict(selected.source_intent),
+        extension_id="ext:another",
+        extension_sha256="e" * 64,
+    )
+    prepared = _prepare(selected)
+    proof = prepared.record_parent
+    assert isinstance(proof, ConvertedExtensionProof)
+    assert asdict(proof) == asdict(selected.source_intent)
+    fields = dict(
+        space_id=proof.space_id,
+        revision_id=proof.parent_revision_id,
+        admission_id=proof.publication_id,
+        extension_id=proof.extension_id,
+        evidence_ref_id=proof.evidence_ref_id,
+        source_epoch=proof.source_epoch,
+        source_artifact_id="art:lab",
+        source_revision_id="srcrev:lab",
+    )
+    passage = record_driver(selection=SimpleNamespace(**fields))
+    authority = replace(_authority(), source=passage)
+    assert authority._command(prepared).source_intent == selected.source_intent
+    with pytest.raises(PreparedChangeIntegrityFailure):
+        authority._command(prior)
+    passage.selection.extension_id = "ext:other"
+    with pytest.raises(PreparedChangeIntegrityFailure):
+        authority._command(prepared)
+    del passage.selection.extension_id
+    with pytest.raises(PreparedChangeIntegrityFailure):
+        authority._command(prepared)
+    for altered in (
+        prior.record_parent,
+        replace(proof, extension_id="ext:other"),
+        replace(proof, extension_sha256="0" * 64),
+        replace(proof, admission_sha256="0" * 64),
+    ):
+        with pytest.raises(ValueError, match="digest mismatch"):
+            compile_prepared_change_to_dungeonmind(replace(prepared, record_parent=altered))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(extension_id=""),
+        dict(extension_id="admit:original"),
+        dict(extension_sha256="bad"),
+        dict(source_epoch=True),
+    ],
+)
+def test_invalid_extension_selection_refused(change):
+    selected = _selected(True)
+    fields = dict(
+        **asdict(selected.source_intent), extension_id="ext:one", extension_sha256="e" * 64
+    )
+    selected.source_intent = ConvertedExtensionIntent(**(fields | change))
     with pytest.raises(AuthorityIntegrityFailure):
         _prepare(selected)
