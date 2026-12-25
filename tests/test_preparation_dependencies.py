@@ -115,3 +115,42 @@ def test_invalid_evidence_key_preserves_refusal_without_requesting_it():
     with pytest.raises(InvalidWorldChange, match="blank_evidence_ref_id"):
         wk.preparer(authority=selected)[0].prepare_change(invalid)
     assert selected.selection[2] == frozenset()
+
+
+def test_snapshot_selection_honors_host_preview_and_endpoint_restrictions():
+    class Preview(DungeonMindVNextPreparationAuthority):
+        calls = 0
+
+        def read_current_space(self, space_id):
+            self.calls += 1
+            parent = super().read_current_space(space_id)
+            preview = replace(parent.evidence_witnesses[0], evidence_ref_id="ev:preview")
+            return replace(
+                parent,
+                durable_entity_ids=(),
+                evidence_witnesses=(*parent.evidence_witnesses, preview),
+            )
+
+    reader = Preview(native.repository(native.NATIVE_VNEXT_GRAPH_SCHEMA))
+    selected = reader.read_change_dependencies(
+        "space:lab",
+        entity_ids=frozenset({"ent:castle"}),
+        evidence_ref_ids=frozenset({"ev:preview"}),
+    )
+    assert reader.calls == 1
+    assert selected.durable_entity_ids == ()
+    assert [item.evidence_ref_id for item in selected.evidence_witnesses] == ["ev:preview"]
+
+
+def test_snapshot_selection_cannot_bypass_host_refusal():
+    class Denied(DungeonMindVNextPreparationAuthority):
+        def read_current_space(self, space_id):
+            return None
+
+    reader = Denied(native.repository(native.NATIVE_VNEXT_GRAPH_SCHEMA))
+    assert (
+        reader.read_change_dependencies(
+            "space:lab", entity_ids=frozenset({"ent:castle"}), evidence_ref_ids=frozenset()
+        )
+        is None
+    )
