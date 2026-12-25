@@ -233,3 +233,71 @@ def test_lookup_failures_do_not_claim_commit_or_attempt_dispatch(
         _authority().read_prepared_change(prepared)
     assert not getattr(failure.value, "committed", False)
     assert command.calls == (["plan"] if phase == "plan" else ["plan", "read"])
+
+
+def test_withdrawn_lookup_reuses_exact_witness_without_dispatch(pending, monkeypatch):
+    from types import SimpleNamespace
+
+    prepared, command, commit = pending
+    expected = commit(prepared, "owner")
+    command.calls.clear()
+    receipt = SimpleNamespace(source_authority_epoch=7)
+    past = SimpleNamespace(publication=command.intent, result=command.result, withdrawal_epoch=9)
+
+    def recover(db, *, source_receipt):
+        assert source_receipt is receipt
+        command.calls.append("history")
+        return past
+
+    monkeypatch.setattr(command, "read_withdrawn_commit", recover, raising=False)
+    lookup = _authority().read_withdrawn_change
+    result = lookup(prepared, source_receipt=receipt)
+    assert result.committed == expected and result.withdrawal_epoch == 9
+    past = None
+    assert lookup(prepared, source_receipt=receipt) is None
+    assert command.calls == ["history", "history"]
+
+
+@pytest.mark.parametrize(
+    "issue", ["child", "identity", "binding", "epoch", "denied", "conflict", "offline"]
+)
+def test_withdrawal_never_substitutes_for_an_exact_commit(pending, monkeypatch, issue):
+    from types import SimpleNamespace
+
+    prepared, command, _ = pending
+    receipt = SimpleNamespace(source_authority_epoch=7)
+
+    def recover(db, *, source_receipt):
+        command.calls.append("history")
+        if issue == "denied":
+            raise PermissionError
+        if issue == "offline":
+            raise PersistenceUnavailableError("offline")
+        if issue == "conflict":
+            raise KnowledgePublicationIdempotencyConflictError(
+                space_id=prepared.space_id, publication_id=prepared.prepared_change_id
+            )
+        result, pin = command.result, command.intent
+        if issue == "identity":
+            pin = replace(pin, publication_id="other")
+            result = result.model_copy(update={"publication_id": "other"})
+        if issue == "binding":
+            result = result.model_copy(update={"results": []})
+        if issue == "child":
+            result = result.model_copy(update={"published_revision_id": "other"})
+        return SimpleNamespace(
+            publication=pin, result=result, withdrawal_epoch=7 if issue == "epoch" else 8
+        )
+
+    monkeypatch.setattr(command, "read_withdrawn_commit", recover, raising=False)
+    expected = {"conflict": PreparedChangeConflict, "offline": RecordLookupUnavailable}
+    with pytest.raises(expected.get(issue, CommitAuthorityIntegrityFailure)):
+        _authority().read_withdrawn_change(prepared, source_receipt=receipt)
+    assert command.calls == ["history"]
+
+
+def test_withdrawn_lookup_rejects_snapshot_and_altered_plan_before_core():
+    original = _prepare(graph_payload_sha256=None, record_parent=PROOF)
+    for invalid in [_prepare(), replace(original, expected_parent_revision_id="other")]:
+        with pytest.raises(PreparedChangeIntegrityFailure):
+            _authority().read_withdrawn_change(invalid, source_receipt=object())
