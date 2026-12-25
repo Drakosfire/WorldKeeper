@@ -115,3 +115,12 @@ only, never prospective entity handles or a replacement-object result. The
 existing Core publication, exact-child verification and retry path applies
 unchanged. This does not establish source-qualified identity uniqueness or
 authorize source admission or product cutover.
+
+## Native record preparation
+
+Bind Core's `read_record_preparation` to the database, admitted source
+command and trusted access check. Supply that reader, the exact expected
+parent and the original source intent to `DungeonMindRecordPreparationAuthority`.
+It accepts one scoped read with matching IDs and returns a record proof.
+A failed read cannot fall back to a broader graph. The host retains access
+policy and session ownership. Preparation does not dispatch a write.
