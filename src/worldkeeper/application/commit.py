@@ -81,7 +81,14 @@ class WorldChangeCommitter:
         if not isinstance(confirmed_by, str) or not confirmed_by.strip():
             raise ValueError("confirmed_by must be nonblank")
         witness = self._authority.commit_and_verify(prepared)
-        self._validate_witness(prepared, witness)
+        return self.verified_change_from_witness(prepared, witness)
+
+    @staticmethod
+    def verified_change_from_witness(
+        prepared: PreparedWorldChange, witness: CommitAuthorityWitness
+    ) -> VerifiedCommittedChange:
+        """Check a trusted authority's exact readback for confirmation or recovery."""
+        WorldChangeCommitter._validate_witness(prepared, witness)
         objects = tuple(
             CommittedObjectResult(item.client_op_id, item.durable_id)
             for item in witness.results

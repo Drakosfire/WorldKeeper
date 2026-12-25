@@ -27,8 +27,13 @@ from worldkeeper.application.commit import (
     PreparedChangeConflict,
     PreparedChangeIntegrityFailure,
     PreparedChangeStale,
+    WorldChangeCommitter,
 )
-from worldkeeper.application.contracts import PreparedWorldChange, RecordChildProof
+from worldkeeper.application.contracts import (
+    PreparedWorldChange,
+    RecordChildProof,
+    VerifiedCommittedChange,
+)
 from worldkeeper.integrations.dungeonmind.vnext_prepare import (
     compile_prepared_change_to_dungeonmind,
 )
@@ -39,6 +44,10 @@ if TYPE_CHECKING:
     from dungeonmind.infrastructure.postgres.record_source import RecordSourceCommand
 
 _Contribution = ProspectiveKnowledgeContribution | ProspectiveKnowledgeContributionV2
+
+
+class RecordLookupUnavailable(RuntimeError):
+    """The read failed temporarily. No publication outcome is implied."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,18 +85,68 @@ class DungeonMindRecordCommitAuthority:
             expected_parent_header_sha256=proof.header_sha256,
         )
 
-    def commit_and_verify(self, prepared: PreparedWorldChange) -> CommitAuthorityWitness:
+    def _plan(
+        self, prepared: PreparedWorldChange
+    ) -> tuple[RecordAddCommand, RecordPublicationIntent]:
         command = self._command(prepared)
-        try:
-            intent = command.prepare(self.database)
-        except (DungeonMindError, PermissionError, ValueError) as exc:
-            raise CommitAuthorityIntegrityFailure("record plan unavailable") from exc
+        intent = command.prepare(self.database)
         if (intent.space_id, intent.publication_id) != (
             prepared.space_id,
             prepared.dungeonmind_publication_id,
         ):
             raise CommitAuthorityIntegrityFailure("record intent identity mismatch")
+        return command, intent
 
+    def _read_witness(
+        self,
+        prepared: PreparedWorldChange,
+        command: RecordAddCommand,
+        intent: RecordPublicationIntent,
+    ) -> CommitAuthorityWitness | None:
+        result = command.read(self.database, intent)
+        if result is None:
+            return None
+        if (
+            result.space_id != intent.space_id
+            or result.publication_id != intent.publication_id
+            or result.published_revision_id != intent.expected_published_revision_id
+            or result.prospective_request_sha256 != intent.command_sha256
+            or result.status != "published"
+        ):
+            raise ValueError("record readback differs from reviewed command")
+        return CommitAuthorityWitness(
+            space_id=result.space_id,
+            publication_id=result.publication_id,
+            expected_parent_revision_id=prepared.expected_parent_revision_id,
+            child_revision_id=result.published_revision_id,
+            child_graph_payload_sha256=None,
+            results=tuple(
+                CommitResultBinding(r.client_op_id, r.result_kind, r.durable_id)
+                for r in result.results
+            ),
+            record_child=RecordChildProof(intent.header_sha256, intent.command_sha256),
+        )
+
+    def read_prepared_change(self, prepared: PreparedWorldChange) -> VerifiedCommittedChange | None:
+        """Check the exact operation without dispatch. Absence can race an in-flight commit."""
+        try:
+            command, intent = self._plan(prepared)
+            witness = self._read_witness(prepared, command, intent)
+        except KnowledgePublicationIdempotencyConflictError as exc:
+            raise PreparedChangeConflict(str(exc)) from exc
+        except PersistenceUnavailableError as exc:
+            raise RecordLookupUnavailable("record lookup unavailable") from exc
+        except (DungeonMindError, PermissionError, ValueError) as exc:
+            raise CommitAuthorityIntegrityFailure("record lookup refused") from exc
+        if witness is None:
+            return None
+        return WorldChangeCommitter.verified_change_from_witness(prepared, witness)
+
+    def commit_and_verify(self, prepared: PreparedWorldChange) -> CommitAuthorityWitness:
+        try:
+            command, intent = self._plan(prepared)
+        except (DungeonMindError, PermissionError, ValueError) as exc:
+            raise CommitAuthorityIntegrityFailure("record plan unavailable") from exc
         uncertain = False
         try:
             command.dispatch(self.database, intent)
@@ -103,28 +162,10 @@ class DungeonMindRecordCommitAuthority:
 
         child = intent.expected_published_revision_id
         try:
-            result = command.read(self.database, intent)
-            if (
-                result is None
-                or result.space_id != intent.space_id
-                or result.publication_id != intent.publication_id
-                or result.published_revision_id != child
-                or result.prospective_request_sha256 != intent.command_sha256
-                or result.status != "published"
-            ):
-                raise ValueError("record readback differs from reviewed command")
-            return CommitAuthorityWitness(
-                space_id=result.space_id,
-                publication_id=result.publication_id,
-                expected_parent_revision_id=prepared.expected_parent_revision_id,
-                child_revision_id=result.published_revision_id,
-                child_graph_payload_sha256=None,
-                results=tuple(
-                    CommitResultBinding(r.client_op_id, r.result_kind, r.durable_id)
-                    for r in result.results
-                ),
-                record_child=RecordChildProof(intent.header_sha256, intent.command_sha256),
-            )
+            witness = self._read_witness(prepared, command, intent)
+            if witness is None:
+                raise ValueError("record readback missing")
+            return witness
         except Exception as exc:
             if uncertain:
                 raise CommittedChangeOutcomeUnknown(

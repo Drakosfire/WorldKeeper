@@ -25,7 +25,10 @@ from worldkeeper.application.commit import (
     PreparedChangeStale,
     WorldChangeCommitter,
 )
-from worldkeeper.integrations.dungeonmind.record_commit import DungeonMindRecordCommitAuthority
+from worldkeeper.integrations.dungeonmind.record_commit import (
+    DungeonMindRecordCommitAuthority,
+    RecordLookupUnavailable,
+)
 
 
 class Command:
@@ -177,3 +180,56 @@ def test_committer_rejects_mixed_or_mismatched_proofs(pending):
             WorldChangeCommitter._validate_witness(prepared, replace(witness, **damage))
     with pytest.raises(CommitAuthorityIntegrityFailure, match="snapshot child proof"):
         WorldChangeCommitter._validate_witness(_prepare(), witness)
+
+
+def test_lookup_checks_exact_witness_without_dispatch(pending):
+    prepared, command, commit = pending
+    expected = commit(prepared, "owner")
+    command.calls.clear()
+    lookup = _authority().read_prepared_change
+    assert lookup(prepared) == expected
+    assert command.calls == ["plan", "read"]
+    command.result = None
+    assert lookup(prepared) is None
+    assert command.calls == ["plan", "read"] * 2
+
+
+@pytest.mark.parametrize(
+    "field", ["published_revision_id", "prospective_request_sha256", "results"]
+)
+def test_lookup_rejects_wrong_receipt_or_incomplete_bindings(pending, field):
+    prepared, command, _ = pending
+    command.result = command.result.model_copy(
+        update={field: [] if field == "results" else "other"}
+    )
+    with pytest.raises(CommitAuthorityIntegrityFailure):
+        _authority().read_prepared_change(prepared)
+    assert command.calls == ["plan", "read"]
+
+
+@pytest.mark.parametrize("phase", ["plan", "read"])
+@pytest.mark.parametrize("error", ["unavailable", "denied", "conflict"])
+def test_lookup_failures_do_not_claim_commit_or_attempt_dispatch(
+    pending, phase, error, monkeypatch
+):
+    prepared, command, _ = pending
+    cause, expected = {
+        "unavailable": (PersistenceUnavailableError("offline"), RecordLookupUnavailable),
+        "denied": (PermissionError(), CommitAuthorityIntegrityFailure),
+        "conflict": (
+            KnowledgePublicationIdempotencyConflictError(
+                space_id=prepared.space_id, publication_id=prepared.prepared_change_id
+            ),
+            PreparedChangeConflict,
+        ),
+    }[error]
+
+    def fail(*args):
+        command.calls.append(phase)
+        raise cause
+
+    monkeypatch.setattr(command, "prepare" if phase == "plan" else "read", fail)
+    with pytest.raises(expected) as failure:
+        _authority().read_prepared_change(prepared)
+    assert not getattr(failure.value, "committed", False)
+    assert command.calls == (["plan"] if phase == "plan" else ["plan", "read"])

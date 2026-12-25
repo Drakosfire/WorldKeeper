@@ -138,3 +138,18 @@ digests. The graph digest remains absent. A lost dispatch reply may resolve
 through exact readback. If it cannot, return an unknown outcome for that
 operation. After an acknowledged commit, distinguish unavailable verification
 from integrity failure. None of these errors exposes usable object IDs.
+
+## Read-only record recovery
+
+For operation status, load the original sealed plan by its scoped operation
+ID. Bind the original source command and current access checks, then call
+`DungeonMindRecordCommitAuthority.read_prepared_change(prepared)`.
+The lookup rechecks the plan and exact child through Core without dispatch.
+It returns the same verified result as successful confirmation, even if
+later edits have advanced the head. Check current visibility before display.
+
+`None` means this read saw no receipt. A concurrent commit can still finish.
+Keep an uncertain operation pending. A temporary outage raises
+`RecordLookupUnavailable`. A conflicting operation raises
+`PreparedChangeConflict`. Refusal or invalid data cannot produce a verified
+result. A status request never starts a save or reserves a new identity.
