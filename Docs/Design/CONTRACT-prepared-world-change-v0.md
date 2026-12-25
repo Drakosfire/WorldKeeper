@@ -219,3 +219,19 @@ original admission and the extension that introduced the span. Its
 `converted_extension_v1` digest field is distinct from the original
 passage proof. Confirmation requires the same extension ID on the
 authorized selection. Keep the original receipt for withdrawal recovery.
+
+## Passages added on record storage
+
+For an extension published on record storage, use Core's
+`RecordExtensionUse` with the approved selection. Pass the extension's
+publication intent to preparation. Its command binds the original admission,
+including a converted admission. The existing record proof seals that
+publication separately from the reviewed parent header. Later parents
+can cite the same passage. Confirmation checks the extension ID and the
+single reviewed evidence witness, including the presence of a span.
+
+The host owns the reviewed source epoch and current passage authorization.
+Core rechecks both publications, the selected evidence and source authority
+under lock. Keep the original admission receipt for separately authorized
+read-only recovery after withdrawal. A snapshot extension still requires
+its converted proof. No additional plan format or source write is needed.

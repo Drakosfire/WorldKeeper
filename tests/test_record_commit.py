@@ -341,6 +341,15 @@ def record_driver(monkeypatch):
         "dungeonmind.infrastructure.postgres.record_admission",
         SimpleNamespace(RecordAdmissionUse=Passage),
     )
+
+    class Extension(SimpleNamespace):
+        pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "dungeonmind.infrastructure.postgres.record_extension_passage",
+        SimpleNamespace(RecordExtensionUse=Extension),
+    )
     return Passage
 
 
@@ -385,3 +394,51 @@ def test_passage_requires_the_exact_reviewed_parent_and_source(record_driver):
         changed = record_driver(selection=SimpleNamespace(**{**fields, field: "other"}))
         with pytest.raises(PreparedChangeIntegrityFailure, match="passage differs"):
             replace(_authority(), source=changed)._command(prepared)
+
+
+def test_record_extension_uses_its_own_publication_at_a_later_parent(record_driver):
+    from types import SimpleNamespace
+
+    from dungeonmind.infrastructure.postgres.record_extension_passage import RecordExtensionUse
+
+    from test_wk3_prepare_world_change import authority_witness
+
+    proof = replace(PROOF, source_publication_id="extension:second")
+    original = authority_witness().evidence_witnesses[0]
+    witness = replace(original, source_span_ref_id="span:second")
+    prepared = _prepare(
+        graph_payload_sha256=None, record_parent=proof, evidence_witnesses=(witness,)
+    )
+    fields = dict(
+        space_id=prepared.space_id,
+        revision_id=prepared.expected_parent_revision_id,
+        source_epoch=3,
+        extension_id=proof.source_publication_id,
+        evidence_ref_id=witness.evidence_ref_id,
+        source_artifact_id=witness.source_artifact_id,
+        source_revision_id=witness.source_revision_id,
+    )
+
+    def authority(**changes):
+        use = RecordExtensionUse(selection=SimpleNamespace(**(fields | changes)))
+        return replace(_authority(), source=use)
+
+    selected = authority()
+    command = selected._command(prepared)
+    assert command.source is selected.source
+    assert command.expected_parent_header_sha256 == proof.header_sha256
+    assert command.source_intent == RecordPublicationIntent(
+        prepared.space_id,
+        proof.source_publication_id,
+        proof.source_command_sha256,
+        proof.source_header_sha256,
+    )
+    assert proof.header_sha256 != command.source_intent.header_sha256
+    for field in fields:
+        changed = {field: True if field == "source_epoch" else "other"}
+        with pytest.raises(PreparedChangeIntegrityFailure, match="passage differs"):
+            authority(**changed)._command(prepared)
+    with pytest.raises(PreparedChangeIntegrityFailure):
+        authority(extension_id=PROOF.source_publication_id)._command(prepared)
+    with pytest.raises(PreparedChangeIntegrityFailure):
+        selected._command(_prepare(graph_payload_sha256=None, record_parent=proof))
