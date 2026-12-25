@@ -31,7 +31,10 @@ from one authenticated parent. Local result handles stay within the intent.
 An empty selection requests no records. Refuse missing dependencies and
 reject duplicate or unrequested results. A failed request cannot retry
 through a broader read. Existing readers that only implement
-`read_current_space` keep that interface.
+`read_current_space` keep that interface. The snapshot adapter selects
+from a single call to the host's `read_current_space`. This preserves any
+host restrictions and preview evidence before filtering to the IDs named
+in the change.
 
 The native snapshot adapter still verifies the complete parent before
 selecting the witnesses. Both paths preserve the snapshot digest, descriptor
