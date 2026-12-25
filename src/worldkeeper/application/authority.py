@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from .contracts import PreparedWorldChange
@@ -123,6 +123,15 @@ class GovernedPreparationAuthority(Protocol):
     """Read-only current native-vNext authority used by prepare."""
 
     def read_current_space(self, space_id: str) -> PreparationAuthorityWitness | None: ...
+
+
+@runtime_checkable
+class DependencyPreparationAuthority(Protocol):
+    """Read only the requested durable dependencies at one authenticated head."""
+
+    def read_change_dependencies(
+        self, space_id: str, *, entity_ids: frozenset[str], evidence_ref_ids: frozenset[str]
+    ) -> PreparationAuthorityWitness | None: ...
 
 
 @dataclass(frozen=True, slots=True)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Protocol, TypeVar
 
 from dungeonmind.application.vnext.builder import build_parsed_knowledge_revision
@@ -106,6 +106,24 @@ class DungeonMindVNextPreparationAuthority:
 
     def __init__(self, repository: NativeKnowledgeReader) -> None:
         self._repository = repository
+
+    def read_change_dependencies(
+        self, space_id: str, *, entity_ids: frozenset[str], evidence_ref_ids: frozenset[str]
+    ) -> PreparationAuthorityWitness | None:
+        # The host may restrict the snapshot or attach authorized preview evidence.
+        # Project that one witness, never an independent view of the repository.
+        parent = self.read_current_space(space_id)
+        if parent is None:
+            return None
+        return replace(
+            parent,
+            durable_entity_ids=tuple(key for key in parent.durable_entity_ids if key in entity_ids),
+            evidence_witnesses=tuple(
+                item
+                for item in parent.evidence_witnesses
+                if item.evidence_ref_id in evidence_ref_ids
+            ),
+        )
 
     def read_current_space(self, space_id: str) -> PreparationAuthorityWitness | None:
         head = self._read(lambda: self._repository.get_head(space_id))
