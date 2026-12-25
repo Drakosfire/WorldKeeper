@@ -12,7 +12,9 @@ from dungeonmind.application.vnext.errors import (
     KnowledgeStaleParentRevisionError,
 )
 from dungeonmind.application.vnext.record_publication import RecordPublicationIntent
+from dungeonmind.contracts.vnext.native_source import NativeSourceAdmissionReceiptV2
 from dungeonmind.contracts.vnext.prospective import (
+    KnowledgeProspectivePublicationResult,
     ProspectiveKnowledgeContribution,
     ProspectiveKnowledgeContributionV2,
 )
@@ -48,6 +50,14 @@ _Contribution = ProspectiveKnowledgeContribution | ProspectiveKnowledgeContribut
 
 class RecordLookupUnavailable(RuntimeError):
     """The read failed temporarily. No publication outcome is implied."""
+
+
+@dataclass(frozen=True, slots=True)
+class WithdrawnChange:
+    """Internal history for journal reconciliation, without current visibility."""
+
+    committed: VerifiedCommittedChange
+    withdrawal_epoch: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +116,14 @@ class DungeonMindRecordCommitAuthority:
         result = command.read(self.database, intent)
         if result is None:
             return None
+        return self._witness(prepared, intent, result)
+
+    @staticmethod
+    def _witness(
+        prepared: PreparedWorldChange,
+        intent: RecordPublicationIntent,
+        result: KnowledgeProspectivePublicationResult,
+    ) -> CommitAuthorityWitness:
         if (
             result.space_id != intent.space_id
             or result.publication_id != intent.publication_id
@@ -141,6 +159,32 @@ class DungeonMindRecordCommitAuthority:
         if witness is None:
             return None
         return WorldChangeCommitter.verified_change_from_witness(prepared, witness)
+
+    def read_withdrawn_change(
+        self, prepared: PreparedWorldChange, *, source_receipt: NativeSourceAdmissionReceiptV2
+    ) -> WithdrawnChange | None:
+        """Verify a historical outcome without preparing a new publication or dispatching."""
+        try:
+            command = self._command(prepared)
+            past = command.read_withdrawn_commit(self.database, source_receipt=source_receipt)
+            if past is None:
+                return None
+            if (
+                type(past.withdrawal_epoch) is not int
+                or past.withdrawal_epoch <= source_receipt.source_authority_epoch
+            ):
+                raise ValueError("invalid withdrawal epoch")
+            witness = self._witness(prepared, past.publication, past.result)
+        except KnowledgePublicationIdempotencyConflictError as exc:
+            raise PreparedChangeConflict(str(exc)) from exc
+        except PersistenceUnavailableError as exc:
+            raise RecordLookupUnavailable("record history unavailable") from exc
+        except (DungeonMindError, PermissionError, ValueError) as exc:
+            raise CommitAuthorityIntegrityFailure("record history refused") from exc
+        return WithdrawnChange(
+            WorldChangeCommitter.verified_change_from_witness(prepared, witness),
+            past.withdrawal_epoch,
+        )
 
     def commit_and_verify(self, prepared: PreparedWorldChange) -> CommitAuthorityWitness:
         try:

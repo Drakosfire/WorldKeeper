@@ -153,3 +153,17 @@ Keep an uncertain operation pending. A temporary outage raises
 `RecordLookupUnavailable`. A conflicting operation raises
 `PreparedChangeConflict`. Refusal or invalid data cannot produce a verified
 result. A status request never starts a save or reserves a new identity.
+
+### Withdrawal after publication
+
+For a withdrawal, pass the original prepared change and retained admission
+receipt to `DungeonMindRecordCommitAuthority.read_withdrawn_change`.
+Core authenticates the source, withdrawal and original publication in
+one authorized read. WorldKeeper checks the same child and complete
+result bindings used for confirmation. The returned `WithdrawnChange`
+pairs that historical commit with the withdrawal epoch. It supports
+journal recovery, including a lost reply. Keep the result IDs internal.
+
+A missing result cannot authorize dispatch. Access denial, an active
+source or a damaged proof cannot establish a withdrawn save. Never use
+this method to prepare a change or to establish current visibility.
