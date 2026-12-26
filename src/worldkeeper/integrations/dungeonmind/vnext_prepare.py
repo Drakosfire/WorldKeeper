@@ -81,6 +81,7 @@ from worldkeeper.application.contracts import (
     ConvertedPassageProof,
     CreateObject,
     CreateRelationship,
+    DocumentPassageProof,
     DurableObjectRef,
     LiteralFactValue,
     PreparedEvidenceWitness,
@@ -224,7 +225,7 @@ class DungeonMindPreparedProspectivePlan:
     parent_graph_payload_sha256: str | None
     domain_contract_ref: AuthorityRef
     semantic_profile_ref: AuthorityRef
-    record_parent: RecordParentProof | ConvertedPassageProof | None = None
+    record_parent: RecordParentProof | ConvertedPassageProof | DocumentPassageProof | None = None
     record_evidence: tuple[PreparedEvidenceWitness, ...] = ()
 
 
@@ -301,6 +302,20 @@ def _plan_payload(plan: DungeonMindPreparedProspectivePlan) -> dict[str, object]
         if not plan.parent_graph_payload_sha256 or plan.record_evidence:
             raise ValueError("missing snapshot parent proof")
         parent = {"parent_graph_payload_sha256": plan.parent_graph_payload_sha256}
+    elif isinstance(plan.record_parent, DocumentPassageProof):
+        document = plan.record_parent
+        if (
+            plan.parent_graph_payload_sha256 is not None
+            or document.space_id != plan.prospective_contribution.space_id
+            or document.parent_revision_id != plan.publication.expected_parent_revision_id
+            or not plan.record_evidence
+            or len({e.evidence_ref_id for e in plan.record_evidence}) != len(plan.record_evidence)
+        ):
+            raise ValueError("ambiguous document passage proof")
+        parent = {
+            "document_passages_v1": asdict(document),
+            "record_evidence": [asdict(item) for item in plan.record_evidence],
+        }
     elif isinstance(plan.record_parent, ConvertedPassageProof):
         proof = plan.record_parent
         if (

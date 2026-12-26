@@ -16,6 +16,7 @@ from dungeonmind.application.vnext.errors import (
     KnowledgeStaleParentRevisionError,
 )
 from dungeonmind.application.vnext.record_add import RecordLinkAdmissionDenied
+from dungeonmind.application.vnext.record_document import DocumentPassageIntent
 from dungeonmind.application.vnext.record_publication import RecordPublicationIntent
 from dungeonmind.contracts.vnext.native_source import (
     NativeSourceAdmissionReceiptV1,
@@ -42,6 +43,7 @@ from worldkeeper.application.commit import (
 from worldkeeper.application.contracts import (
     ConvertedExtensionProof,
     ConvertedPassageProof,
+    DocumentPassageProof,
     PreparedWorldChange,
     RecordChildProof,
     VerifiedCommittedChange,
@@ -54,6 +56,7 @@ if TYPE_CHECKING:
     from dungeonmind.infrastructure.postgres.database import PostgresDatabase
     from dungeonmind.infrastructure.postgres.record_add import RecordAddCommand
     from dungeonmind.infrastructure.postgres.record_admission import RecordAdmissionUse
+    from dungeonmind.infrastructure.postgres.record_document import RecordDocumentUse
     from dungeonmind.infrastructure.postgres.record_extension_passage import RecordExtensionUse
     from dungeonmind.infrastructure.postgres.record_neighborhood import (
         RecordConnectedAdmission,
@@ -84,7 +87,7 @@ class WithdrawnChange:
 @dataclass(frozen=True, slots=True)
 class DungeonMindRecordCommitAuthority:
     database: PostgresDatabase
-    source: RecordSourceCommand | RecordAdmissionUse | RecordExtensionUse
+    source: RecordSourceCommand | RecordAdmissionUse | RecordExtensionUse | RecordDocumentUse
     authorize: Callable[[Any, _Contribution], bool]
     link_admission: (
         RecordLinkAdmission | RecordConnectedAdmission | RecordTargetAdmission | None
@@ -101,10 +104,36 @@ class DungeonMindRecordCommitAuthority:
         # The optional driver is needed only by this concrete Core adapter.
         from dungeonmind.infrastructure.postgres.record_add import RecordAddCommand
         from dungeonmind.infrastructure.postgres.record_admission import RecordAdmissionUse
+        from dungeonmind.infrastructure.postgres.record_document import RecordDocumentUse
         from dungeonmind.infrastructure.postgres.record_extension_passage import RecordExtensionUse
 
-        intent: ConvertedPassageIntent | RecordPublicationIntent
-        if isinstance(proof, ConvertedPassageProof):
+        intent: ConvertedPassageIntent | RecordPublicationIntent | DocumentPassageIntent
+        if isinstance(proof, DocumentPassageProof) or isinstance(self.source, RecordDocumentUse):
+            if not isinstance(proof, DocumentPassageProof) or not isinstance(
+                self.source, RecordDocumentUse
+            ):
+                raise PreparedChangeIntegrityFailure("expected the reviewed document selection")
+            document = self.source.selection
+            if (
+                document.space_id != proof.space_id
+                or document.revision_id != proof.parent_revision_id
+                or document.admission_id != proof.admission_id
+                or type(document.source_epoch) is not int
+                or document.source_epoch != proof.source_epoch
+                or self.source.evidence_ref_ids
+                != {e.evidence_ref_id for e in prepared.evidence_witnesses}
+                or any(
+                    e.source_artifact_id != document.source_artifact_id
+                    or e.source_revision_id != document.source_revision_id
+                    or not e.source_span_ref_id
+                    or e.evidence_role != "support"
+                    for e in prepared.evidence_witnesses
+                )
+            ):
+                raise PreparedChangeIntegrityFailure("document differs from reviewed evidence")
+            intent = DocumentPassageIntent(**asdict(proof))
+            header = None
+        elif isinstance(proof, ConvertedPassageProof):
             if (
                 not isinstance(self.source, RecordAdmissionUse)
                 or type(self.source.selection.source_epoch) is not int
@@ -128,6 +157,8 @@ class DungeonMindRecordCommitAuthority:
             header = proof.header_sha256
 
         if isinstance(self.source, (RecordAdmissionUse, RecordExtensionUse)):
+            if isinstance(intent, DocumentPassageIntent):
+                raise PreparedChangeIntegrityFailure("expected a single passage")
             pin = self.source.selection
             if isinstance(self.source, RecordExtensionUse):
                 # The extension published this evidence. Its own command seals

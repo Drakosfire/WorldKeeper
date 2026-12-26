@@ -350,6 +350,15 @@ def record_driver(monkeypatch):
         "dungeonmind.infrastructure.postgres.record_extension_passage",
         SimpleNamespace(RecordExtensionUse=Extension),
     )
+
+    class Document(SimpleNamespace):
+        pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "dungeonmind.infrastructure.postgres.record_document",
+        SimpleNamespace(RecordDocumentUse=Document),
+    )
     return Passage
 
 

@@ -242,6 +242,38 @@ class RecordParentProof:
 
 
 @dataclass(frozen=True, slots=True)
+class DocumentPassageProof:
+    """One reviewed admission, parent envelope and complete evidence set."""
+
+    space_id: str
+    parent_revision_id: str
+    parent_envelope_sha256: str
+    admission_id: str
+    admission_sha256: str
+    source_epoch: int
+    evidence_sha256: str
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.source_epoch) is not int
+            or self.source_epoch < 1
+            or any(
+                not isinstance(value, str) or not value.strip()
+                for value in (self.space_id, self.admission_id, self.parent_revision_id)
+            )
+            or any(
+                not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value)
+                for value in (
+                    self.parent_envelope_sha256,
+                    self.admission_sha256,
+                    self.evidence_sha256,
+                )
+            )
+        ):
+            raise ValueError("invalid document passage proof")
+
+
+@dataclass(frozen=True, slots=True)
 class ConvertedPassageProof:
     """Original admission and typed parent identity for a dependent record edit."""
 
@@ -316,7 +348,7 @@ class PreparedWorldChange:
     warnings: tuple[str, ...] = ()
     _domain_contract_json: str = field(repr=False, default="")
     _semantic_profile_json: str = field(repr=False, default="")
-    record_parent: RecordParentProof | ConvertedPassageProof | None = None
+    record_parent: RecordParentProof | ConvertedPassageProof | DocumentPassageProof | None = None
 
 
 @dataclass(frozen=True, slots=True)
