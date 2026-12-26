@@ -235,3 +235,13 @@ Core rechecks both publications, the selected evidence and source authority
 under lock. Keep the original admission receipt for separately authorized
 read-only recovery after withdrawal. A snapshot extension still requires
 its converted proof. No additional plan format or source write is needed.
+
+## Several passages from one document
+
+The record preparation adapter accepts Core's `DocumentPassageIntent`.
+Its `DocumentPassageProof` binds the complete evidence digest, original
+admission, authority epoch and parent envelope. Preparation rejects missing
+passages, mixed source revisions and context-only evidence. Confirmation
+requires Core's `RecordDocumentUse` with exactly those supporting IDs and
+the same document selection. Core checks each original publication and
+returns the verified child. Existing packet and proof types remain unchanged.

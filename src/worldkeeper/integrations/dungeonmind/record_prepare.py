@@ -10,6 +10,7 @@ from dungeonmind.application.vnext.converted_passage import (
     ConvertedPassageIntent,
 )
 from dungeonmind.application.vnext.record_add import AddLookup
+from dungeonmind.application.vnext.record_document import DocumentPassageIntent
 from dungeonmind.application.vnext.record_publication import RecordPublicationIntent
 from dungeonmind.application.vnext.record_revision import RecordRevision
 from dungeonmind.contracts.vnext.knowledge import KnowledgeRevision
@@ -26,6 +27,7 @@ from worldkeeper.application.authority import (
 from worldkeeper.application.contracts import (
     ConvertedExtensionProof,
     ConvertedPassageProof,
+    DocumentPassageProof,
     RecordParentProof,
 )
 
@@ -43,7 +45,7 @@ class RecordReader(Protocol):
         expected_parent_revision_id: str,
         entity_ids: frozenset[str],
         evidence_ref_ids: frozenset[str],
-        source_intent: RecordPublicationIntent | ConvertedPassageIntent,
+        source_intent: RecordPublicationIntent | ConvertedPassageIntent | DocumentPassageIntent,
     ) -> RecordPreparation: ...
 
 
@@ -51,7 +53,7 @@ class RecordReader(Protocol):
 class DungeonMindRecordPreparationAuthority:
     reader: RecordReader
     expected_parent_revision_id: str
-    source_intent: RecordPublicationIntent | ConvertedPassageIntent
+    source_intent: RecordPublicationIntent | ConvertedPassageIntent | DocumentPassageIntent
 
     def read_change_dependencies(
         self, space_id: str, *, entity_ids: frozenset[str], evidence_ref_ids: frozenset[str]
@@ -91,8 +93,32 @@ class DungeonMindRecordPreparationAuthority:
         ):
             raise AuthorityIntegrityFailure("record preparation context mismatch")
         intent = self.source_intent
-        proof: ConvertedPassageProof | RecordParentProof
-        if isinstance(intent, ConvertedPassageIntent):
+        proof: ConvertedPassageProof | RecordParentProof | DocumentPassageProof
+        if isinstance(intent, DocumentPassageIntent):
+            hashes = {
+                e.evidence_ref_id: canonical_sha256(e.model_dump(mode="json")) for e in evidence
+            }
+            if (
+                intent.parent_revision_id != parent.revision_id
+                or intent.parent_envelope_sha256 != canonical_sha256(parent.model_dump(mode="json"))
+                or not ids
+                or ids != evidence_ref_ids
+                or intent.evidence_sha256 != canonical_sha256(hashes)
+                or len({(e.source_artifact_id, e.source_revision_id) for e in evidence}) != 1
+                or any(
+                    e.evidence_role != "support"
+                    or not e.can_open_source
+                    or not e.can_highlight_span
+                    or not e.source_span_ref_id
+                    for e in evidence
+                )
+            ):
+                raise AuthorityIntegrityFailure("document selection mismatch")
+            try:
+                proof = DocumentPassageProof(**asdict(intent))
+            except ValueError as exc:
+                raise AuthorityIntegrityFailure("invalid document proof") from exc
+        elif isinstance(intent, ConvertedPassageIntent):
             if (
                 intent.parent_revision_id != parent.revision_id
                 or intent.parent_envelope_sha256 != canonical_sha256(parent.model_dump(mode="json"))

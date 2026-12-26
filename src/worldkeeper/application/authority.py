@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 if TYPE_CHECKING:
     from .contracts import (
         ConvertedPassageProof,
+        DocumentPassageProof,
         PreparedWorldChange,
         RecordChildProof,
         RecordParentProof,
@@ -122,7 +123,7 @@ class PreparationAuthorityWitness:
     semantic_profile_ref: PreparationAuthorityRef
     durable_entity_ids: tuple[str, ...]
     evidence_witnesses: tuple[PreparationEvidenceWitness, ...]
-    record_parent: RecordParentProof | ConvertedPassageProof | None = None
+    record_parent: RecordParentProof | ConvertedPassageProof | DocumentPassageProof | None = None
 
 
 class GovernedPreparationAuthority(Protocol):
