@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Protocol
 
+from dungeonmind.application.vnext.converted_passage import (
+    ConvertedExtensionIntent,
+    ConvertedPassageIntent,
+)
 from dungeonmind.application.vnext.record_add import AddLookup
 from dungeonmind.application.vnext.record_publication import RecordPublicationIntent
 from dungeonmind.application.vnext.record_revision import RecordRevision
+from dungeonmind.contracts.vnext.knowledge import KnowledgeRevision
+from dungeonmind.domain.canonical import canonical_sha256
 from dungeonmind.domain.errors import DungeonMindError, PersistenceUnavailableError
 
 from worldkeeper.application.authority import (
@@ -17,7 +23,11 @@ from worldkeeper.application.authority import (
     PreparationAuthorityWitness,
     PreparationEvidenceWitness,
 )
-from worldkeeper.application.contracts import RecordParentProof
+from worldkeeper.application.contracts import (
+    ConvertedExtensionProof,
+    ConvertedPassageProof,
+    RecordParentProof,
+)
 
 if TYPE_CHECKING:
     from dungeonmind.infrastructure.postgres.record_add import RecordPreparation
@@ -33,7 +43,7 @@ class RecordReader(Protocol):
         expected_parent_revision_id: str,
         entity_ids: frozenset[str],
         evidence_ref_ids: frozenset[str],
-        source_intent: RecordPublicationIntent,
+        source_intent: RecordPublicationIntent | ConvertedPassageIntent,
     ) -> RecordPreparation: ...
 
 
@@ -41,7 +51,7 @@ class RecordReader(Protocol):
 class DungeonMindRecordPreparationAuthority:
     reader: RecordReader
     expected_parent_revision_id: str
-    source_intent: RecordPublicationIntent
+    source_intent: RecordPublicationIntent | ConvertedPassageIntent
 
     def read_change_dependencies(
         self, space_id: str, *, entity_ids: frozenset[str], evidence_ref_ids: frozenset[str]
@@ -69,7 +79,7 @@ class DungeonMindRecordPreparationAuthority:
         evidence = sorted(matches.evidence, key=lambda item: item.evidence_ref_id)
         ids = {item.evidence_ref_id for item in evidence}
         if (
-            not isinstance(parent, RecordRevision)
+            not isinstance(parent, (RecordRevision, KnowledgeRevision))
             or parent.space_id != space_id
             or parent.revision_id != self.expected_parent_revision_id
             or selected.source_intent != self.source_intent
@@ -80,6 +90,35 @@ class DungeonMindRecordPreparationAuthority:
             or len(ids) != len(evidence)
         ):
             raise AuthorityIntegrityFailure("record preparation context mismatch")
+        intent = self.source_intent
+        proof: ConvertedPassageProof | RecordParentProof
+        if isinstance(intent, ConvertedPassageIntent):
+            if (
+                intent.parent_revision_id != parent.revision_id
+                or intent.parent_envelope_sha256 != canonical_sha256(parent.model_dump(mode="json"))
+                or ids != {intent.evidence_ref_id}
+                or ids != evidence_ref_ids
+                or not evidence[0].can_open_source
+                or not evidence[0].can_highlight_span
+                or intent.evidence_sha256 != canonical_sha256(evidence[0].model_dump(mode="json"))
+            ):
+                raise AuthorityIntegrityFailure("converted passage selection mismatch")
+            try:
+                if isinstance(intent, ConvertedExtensionIntent):
+                    proof = ConvertedExtensionProof(**asdict(intent))
+                else:
+                    proof = ConvertedPassageProof(**asdict(intent))
+            except ValueError as exc:
+                raise AuthorityIntegrityFailure("converted passage proof invalid") from exc
+        else:
+            if not isinstance(parent, RecordRevision):
+                raise AuthorityIntegrityFailure("record parent required")
+            proof = RecordParentProof(
+                header_sha256=parent.header_sha256,
+                source_publication_id=intent.publication_id,
+                source_command_sha256=intent.command_sha256,
+                source_header_sha256=intent.header_sha256,
+            )
         domain, profile = parent.domain_contract_ref, parent.semantic_profile_ref
         return PreparationAuthorityWitness(
             space_id=space_id,
@@ -106,10 +145,5 @@ class DungeonMindRecordPreparationAuthority:
                 )
                 for item in evidence
             ),
-            record_parent=RecordParentProof(
-                header_sha256=parent.header_sha256,
-                source_publication_id=self.source_intent.publication_id,
-                source_command_sha256=self.source_intent.command_sha256,
-                source_header_sha256=self.source_intent.header_sha256,
-            ),
+            record_parent=proof,
         )

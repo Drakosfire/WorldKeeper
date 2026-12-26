@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
+from dungeonmind.application.vnext.converted_passage import (
+    ConvertedExtensionIntent,
+    ConvertedPassageIntent,
+)
 from dungeonmind.application.vnext.errors import (
     KnowledgePublicationIdempotencyConflictError,
     KnowledgePublicationOutcomeUnknownError,
@@ -13,7 +17,10 @@ from dungeonmind.application.vnext.errors import (
 )
 from dungeonmind.application.vnext.record_add import RecordLinkAdmissionDenied
 from dungeonmind.application.vnext.record_publication import RecordPublicationIntent
-from dungeonmind.contracts.vnext.native_source import NativeSourceAdmissionReceiptV2
+from dungeonmind.contracts.vnext.native_source import (
+    NativeSourceAdmissionReceiptV1,
+    NativeSourceAdmissionReceiptV2,
+)
 from dungeonmind.contracts.vnext.prospective import (
     KnowledgeProspectivePublicationResult,
     ProspectiveKnowledgeContribution,
@@ -33,6 +40,8 @@ from worldkeeper.application.commit import (
     WorldChangeCommitter,
 )
 from worldkeeper.application.contracts import (
+    ConvertedExtensionProof,
+    ConvertedPassageProof,
     PreparedWorldChange,
     RecordChildProof,
     VerifiedCommittedChange,
@@ -44,7 +53,13 @@ from worldkeeper.integrations.dungeonmind.vnext_prepare import (
 if TYPE_CHECKING:
     from dungeonmind.infrastructure.postgres.database import PostgresDatabase
     from dungeonmind.infrastructure.postgres.record_add import RecordAddCommand
-    from dungeonmind.infrastructure.postgres.record_neighborhood import RecordLinkAdmission
+    from dungeonmind.infrastructure.postgres.record_admission import RecordAdmissionUse
+    from dungeonmind.infrastructure.postgres.record_extension_passage import RecordExtensionUse
+    from dungeonmind.infrastructure.postgres.record_neighborhood import (
+        RecordConnectedAdmission,
+        RecordLinkAdmission,
+        RecordTargetAdmission,
+    )
     from dungeonmind.infrastructure.postgres.record_source import RecordSourceCommand
 
 _Contribution = ProspectiveKnowledgeContribution | ProspectiveKnowledgeContributionV2
@@ -69,9 +84,11 @@ class WithdrawnChange:
 @dataclass(frozen=True, slots=True)
 class DungeonMindRecordCommitAuthority:
     database: PostgresDatabase
-    source: RecordSourceCommand
+    source: RecordSourceCommand | RecordAdmissionUse | RecordExtensionUse
     authorize: Callable[[Any, _Contribution], bool]
-    link_admission: RecordLinkAdmission | None = None
+    link_admission: (
+        RecordLinkAdmission | RecordConnectedAdmission | RecordTargetAdmission | None
+    ) = None
 
     def _command(self, prepared: PreparedWorldChange) -> RecordAddCommand:
         try:
@@ -83,6 +100,67 @@ class DungeonMindRecordCommitAuthority:
             raise PreparedChangeIntegrityFailure("expected a reviewed record parent")
         # The optional driver is needed only by this concrete Core adapter.
         from dungeonmind.infrastructure.postgres.record_add import RecordAddCommand
+        from dungeonmind.infrastructure.postgres.record_admission import RecordAdmissionUse
+        from dungeonmind.infrastructure.postgres.record_extension_passage import RecordExtensionUse
+
+        intent: ConvertedPassageIntent | RecordPublicationIntent
+        if isinstance(proof, ConvertedPassageProof):
+            if (
+                not isinstance(self.source, RecordAdmissionUse)
+                or type(self.source.selection.source_epoch) is not int
+                or self.source.selection.source_epoch != proof.source_epoch
+            ):
+                raise PreparedChangeIntegrityFailure(
+                    "converted passage requires original selection"
+                )
+            if isinstance(proof, ConvertedExtensionProof):
+                intent = ConvertedExtensionIntent(**asdict(proof))
+            else:
+                intent = ConvertedPassageIntent(**asdict(proof))
+            header = None
+        else:
+            intent = RecordPublicationIntent(
+                prepared.space_id,
+                proof.source_publication_id,
+                proof.source_command_sha256,
+                proof.source_header_sha256,
+            )
+            header = proof.header_sha256
+
+        if isinstance(self.source, (RecordAdmissionUse, RecordExtensionUse)):
+            pin = self.source.selection
+            if isinstance(self.source, RecordExtensionUse):
+                # The extension published this evidence. Its own command seals
+                # the original admission, even when that admission predates conversion.
+                lookup = self.source.selection
+                matches = (
+                    lookup.extension_id == intent.publication_id
+                    and type(lookup.source_epoch) is int
+                    and lookup.source_epoch > 0
+                )
+            else:
+                extension_id = (
+                    proof.extension_id if isinstance(proof, ConvertedExtensionProof) else None
+                )
+                matches = (
+                    self.source.selection.admission_id == intent.publication_id
+                    and getattr(pin, "extension_id", None) == extension_id
+                )
+            if (
+                pin.space_id != prepared.space_id
+                or pin.revision_id != prepared.expected_parent_revision_id
+                or not matches
+                or len(prepared.evidence_witnesses) != 1
+            ):
+                raise PreparedChangeIntegrityFailure("passage differs from reviewed source")
+            (witness,) = prepared.evidence_witnesses
+            if (
+                (isinstance(self.source, RecordExtensionUse) and not witness.source_span_ref_id)
+                or pin.evidence_ref_id != witness.evidence_ref_id
+                or pin.source_artifact_id != witness.source_artifact_id
+                or pin.source_revision_id != witness.source_revision_id
+            ):
+                raise PreparedChangeIntegrityFailure("passage differs from reviewed evidence")
 
         return RecordAddCommand(
             contribution=plan.prospective_contribution,
@@ -92,14 +170,9 @@ class DungeonMindRecordCommitAuthority:
             domain_contract=plan.domain_contract,
             semantic_profile=plan.semantic_profile,
             source=self.source,
-            source_intent=RecordPublicationIntent(
-                prepared.space_id,
-                proof.source_publication_id,
-                proof.source_command_sha256,
-                proof.source_header_sha256,
-            ),
+            source_intent=intent,
             authorize=self.authorize,
-            expected_parent_header_sha256=proof.header_sha256,
+            expected_parent_header_sha256=header,
             link_admission=self.link_admission,
         )
 
@@ -169,7 +242,10 @@ class DungeonMindRecordCommitAuthority:
         return WorldChangeCommitter.verified_change_from_witness(prepared, witness)
 
     def read_withdrawn_change(
-        self, prepared: PreparedWorldChange, *, source_receipt: NativeSourceAdmissionReceiptV2
+        self,
+        prepared: PreparedWorldChange,
+        *,
+        source_receipt: NativeSourceAdmissionReceiptV1 | NativeSourceAdmissionReceiptV2,
     ) -> WithdrawnChange | None:
         """Verify a historical outcome without preparing a new publication or dispatching."""
         try:

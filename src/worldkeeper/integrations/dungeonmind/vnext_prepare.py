@@ -36,9 +36,9 @@ from dungeonmind.contracts.vnext.common import (
 from dungeonmind.contracts.vnext.contribution import ContributionDisposition
 from dungeonmind.contracts.vnext.domain import (
     AssertionMetadata as DungeonMindAssertionMetadata,
-    AssertionMetadataV2,
 )
 from dungeonmind.contracts.vnext.domain import (
+    AssertionMetadataV2,
     DomainContractDescriptor,
     LiteralValue,
     SemanticProfileDescriptorV2,
@@ -77,6 +77,8 @@ from worldkeeper.application.contracts import (
     AssertionMetadata,
     AudienceAssertionMetadata,
     AuthorityRef,
+    ConvertedExtensionProof,
+    ConvertedPassageProof,
     CreateObject,
     CreateRelationship,
     DurableObjectRef,
@@ -222,7 +224,7 @@ class DungeonMindPreparedProspectivePlan:
     parent_graph_payload_sha256: str | None
     domain_contract_ref: AuthorityRef
     semantic_profile_ref: AuthorityRef
-    record_parent: RecordParentProof | None = None
+    record_parent: RecordParentProof | ConvertedPassageProof | None = None
     record_evidence: tuple[PreparedEvidenceWitness, ...] = ()
 
 
@@ -299,6 +301,25 @@ def _plan_payload(plan: DungeonMindPreparedProspectivePlan) -> dict[str, object]
         if not plan.parent_graph_payload_sha256 or plan.record_evidence:
             raise ValueError("missing snapshot parent proof")
         parent = {"parent_graph_payload_sha256": plan.parent_graph_payload_sha256}
+    elif isinstance(plan.record_parent, ConvertedPassageProof):
+        proof = plan.record_parent
+        if (
+            plan.parent_graph_payload_sha256 is not None
+            or proof.space_id != plan.prospective_contribution.space_id
+            or proof.parent_revision_id != plan.publication.expected_parent_revision_id
+            or len(plan.record_evidence) != 1
+            or proof.evidence_ref_id != plan.record_evidence[0].evidence_ref_id
+        ):
+            raise ValueError("ambiguous converted passage proof")
+        tag = (
+            "converted_extension_v1"
+            if isinstance(proof, ConvertedExtensionProof)
+            else "converted_passage_v1"
+        )
+        parent = {
+            tag: asdict(proof),
+            "record_evidence": [asdict(item) for item in plan.record_evidence],
+        }
     else:
         if plan.parent_graph_payload_sha256 is not None or not isinstance(
             plan.record_parent, RecordParentProof

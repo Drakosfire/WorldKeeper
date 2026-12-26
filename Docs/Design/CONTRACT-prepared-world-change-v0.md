@@ -125,6 +125,14 @@ It accepts one scoped read with matching IDs and returns a record proof.
 A failed read cannot fall back to a broader graph. The host retains access
 policy and session ownership. Preparation does not dispatch a write.
 
+An edit citing one earlier v2 text passage can instead supply Core's
+`RecordAdmissionUse` for both preparation and confirmation. Bind the
+selection to the reviewed parent revision. Its source publication can
+precede that parent. WorldKeeper requires the same World, parent,
+admission, evidence ID, artifact and source revision as the sealed plan.
+Core checks the original request and source intent under the writer locks.
+The host must authorize the exact contribution, endpoints and passage.
+
 ## Native record confirmation
 
 Use `DungeonMindRecordCommitAuthority` with the original authorized source
@@ -164,6 +172,8 @@ result bindings used for confirmation. The returned `WithdrawnChange`
 pairs that historical commit with the withdrawal epoch. It supports
 journal recovery, including a lost reply. Keep the result IDs internal.
 
+For a referenced passage keep the original selection and receipt.
+Core requires separate historical authorization after withdrawal.
 A missing result cannot authorize dispatch. Access denial, an active
 source or a damaged proof cannot establish a withdrawn save. Never use
 this method to prepare a change or to establish current visibility.
@@ -181,3 +191,47 @@ Only a definite refusal from that locked selection yields
 `RecordLinkRefused`. It gives no information about individual endpoints.
 A general access failure, stale parent, conflicting identity or lost
 reply retains its existing classification.
+
+For a statement with named targets, supply Core's `RecordTargetAdmission`
+alongside the selected passage. Construct the target pairs from the
+reviewed roles and entity IDs, check them during preparation and pass
+the same policy into confirmation. The record command carries both
+the passage and the policy. Core checks the outgoing links and current
+target visibility under lock. A passage alone grants no target access.
+
+### Original admissions in a converted World
+
+Use Core's verified `ConvertedPassageIntent` and the authorized selection
+together. A distinct `ConvertedPassageProof` seals the original admission,
+selected evidence, authority epoch and exact typed parent. The parent can
+be the last converted revision or a newer record revision. A source command
+cannot substitute for a selection. Keep the original admission receipt
+for historical recovery after withdrawal. Only the new edit produces a
+record child and requires the usual verified record commit.
+
+This proof has its own plan field. Existing snapshot and ordinary record
+plan digests remain unchanged. The coordinator never publishes a second
+source and cannot infer permission to read or use the selected passage.
+
+For an existing evidence extension in a converted World, pass Core's
+`ConvertedExtensionIntent`. The `ConvertedExtensionProof` seals both the
+original admission and the extension that introduced the span. Its
+`converted_extension_v1` digest field is distinct from the original
+passage proof. Confirmation requires the same extension ID on the
+authorized selection. Keep the original receipt for withdrawal recovery.
+
+## Passages added on record storage
+
+For an extension published on record storage, use Core's
+`RecordExtensionUse` with the approved selection. Pass the extension's
+publication intent to preparation. Its command binds the original admission,
+including a converted admission. The existing record proof seals that
+publication separately from the reviewed parent header. Later parents
+can cite the same passage. Confirmation checks the extension ID and the
+single reviewed evidence witness, including the presence of a span.
+
+The host owns the reviewed source epoch and current passage authorization.
+Core rechecks both publications, the selected evidence and source authority
+under lock. Keep the original admission receipt for separately authorized
+read-only recovery after withdrawal. A snapshot extension still requires
+its converted proof. No additional plan format or source write is needed.
