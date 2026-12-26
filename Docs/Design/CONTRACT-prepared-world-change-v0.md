@@ -245,3 +245,16 @@ passages, mixed source revisions and context-only evidence. Confirmation
 requires Core's `RecordDocumentUse` with exactly those supporting IDs and
 the same document selection. Core checks each original publication and
 returns the verified child. Existing packet and proof types remain unchanged.
+
+## PDF regions with optional text
+
+For a reviewed selection that includes a public PDF region, use Core's
+`PdfPassageIntent`. WorldKeeper seals the parent, authority epoch, selection
+and evidence digests with `PdfPassageProof`. A PDF witness carries its
+locator. The locator digest must match the evidence ID. Companion text
+keeps its own source and span identities.
+
+Confirmation requires the corresponding `RecordPdfUse`. WorldKeeper checks
+the selected regions and companion identities before Core checks the
+complete proof under lock. Existing document-only and snapshot plans keep
+their original encoding.
