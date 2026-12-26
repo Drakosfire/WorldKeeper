@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from .contracts import (
         ConvertedPassageProof,
         DocumentPassageProof,
+        PdfPassageProof,
         PreparedWorldChange,
         RecordChildProof,
         RecordParentProof,
@@ -123,7 +124,9 @@ class PreparationAuthorityWitness:
     semantic_profile_ref: PreparationAuthorityRef
     durable_entity_ids: tuple[str, ...]
     evidence_witnesses: tuple[PreparationEvidenceWitness, ...]
-    record_parent: RecordParentProof | ConvertedPassageProof | DocumentPassageProof | None = None
+    record_parent: (
+        RecordParentProof | ConvertedPassageProof | DocumentPassageProof | PdfPassageProof | None
+    ) = None
 
 
 class GovernedPreparationAuthority(Protocol):

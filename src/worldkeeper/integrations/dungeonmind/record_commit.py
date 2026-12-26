@@ -16,7 +16,7 @@ from dungeonmind.application.vnext.errors import (
     KnowledgeStaleParentRevisionError,
 )
 from dungeonmind.application.vnext.record_add import RecordLinkAdmissionDenied
-from dungeonmind.application.vnext.record_document import DocumentPassageIntent
+from dungeonmind.application.vnext.record_document import DocumentPassageIntent, PdfPassageIntent
 from dungeonmind.application.vnext.record_publication import RecordPublicationIntent
 from dungeonmind.contracts.vnext.native_source import (
     NativeSourceAdmissionReceiptV1,
@@ -44,6 +44,7 @@ from worldkeeper.application.contracts import (
     ConvertedExtensionProof,
     ConvertedPassageProof,
     DocumentPassageProof,
+    PdfPassageProof,
     PreparedWorldChange,
     RecordChildProof,
     VerifiedCommittedChange,
@@ -63,6 +64,7 @@ if TYPE_CHECKING:
         RecordLinkAdmission,
         RecordTargetAdmission,
     )
+    from dungeonmind.infrastructure.postgres.record_pdf_support import RecordPdfUse
     from dungeonmind.infrastructure.postgres.record_source import RecordSourceCommand
 
 _Contribution = ProspectiveKnowledgeContribution | ProspectiveKnowledgeContributionV2
@@ -87,7 +89,13 @@ class WithdrawnChange:
 @dataclass(frozen=True, slots=True)
 class DungeonMindRecordCommitAuthority:
     database: PostgresDatabase
-    source: RecordSourceCommand | RecordAdmissionUse | RecordExtensionUse | RecordDocumentUse
+    source: (
+        RecordSourceCommand
+        | RecordAdmissionUse
+        | RecordExtensionUse
+        | RecordDocumentUse
+        | RecordPdfUse
+    )
     authorize: Callable[[Any, _Contribution], bool]
     link_admission: (
         RecordLinkAdmission | RecordConnectedAdmission | RecordTargetAdmission | None
@@ -106,9 +114,45 @@ class DungeonMindRecordCommitAuthority:
         from dungeonmind.infrastructure.postgres.record_admission import RecordAdmissionUse
         from dungeonmind.infrastructure.postgres.record_document import RecordDocumentUse
         from dungeonmind.infrastructure.postgres.record_extension_passage import RecordExtensionUse
+        from dungeonmind.infrastructure.postgres.record_pdf_support import RecordPdfUse
 
-        intent: ConvertedPassageIntent | RecordPublicationIntent | DocumentPassageIntent
-        if isinstance(proof, DocumentPassageProof) or isinstance(self.source, RecordDocumentUse):
+        intent: (
+            ConvertedPassageIntent
+            | RecordPublicationIntent
+            | DocumentPassageIntent
+            | PdfPassageIntent
+        )
+        if isinstance(proof, PdfPassageProof) or isinstance(self.source, RecordPdfUse):
+            if not isinstance(proof, PdfPassageProof) or not isinstance(self.source, RecordPdfUse):
+                raise PreparedChangeIntegrityFailure("expected the reviewed PDF support")
+            selection = self.source.selection
+            witnesses = prepared.evidence_witnesses
+            regions = [e.source_locator for e in witnesses if not e.source_span_ref_id]
+            passages = {
+                (e.evidence_ref_id, e.source_artifact_id, e.source_revision_id)
+                for e in witnesses
+                if e.source_span_ref_id
+            }
+            if (
+                selection.space_id != proof.space_id
+                or selection.revision_id != proof.parent_revision_id
+                or type(selection.source_epoch) is not int
+                or selection.source_epoch != proof.source_epoch
+                or not regions
+                or len(regions) != len(selection.locators)
+                or set(regions) != set(selection.locators)
+                or len(passages) != len(selection.passages)
+                or passages
+                != {
+                    (p.evidence_ref_id, p.source_artifact_id, p.source_revision_id)
+                    for p in selection.passages
+                }
+                or any(e.evidence_role != "support" for e in witnesses)
+            ):
+                raise PreparedChangeIntegrityFailure("PDF support differs from reviewed evidence")
+            intent = PdfPassageIntent(**asdict(proof))
+            header = None
+        elif isinstance(proof, DocumentPassageProof) or isinstance(self.source, RecordDocumentUse):
             if not isinstance(proof, DocumentPassageProof) or not isinstance(
                 self.source, RecordDocumentUse
             ):
@@ -157,7 +201,7 @@ class DungeonMindRecordCommitAuthority:
             header = proof.header_sha256
 
         if isinstance(self.source, (RecordAdmissionUse, RecordExtensionUse)):
-            if isinstance(intent, DocumentPassageIntent):
+            if isinstance(intent, (DocumentPassageIntent, PdfPassageIntent)):
                 raise PreparedChangeIntegrityFailure("expected a single passage")
             pin = self.source.selection
             if isinstance(self.source, RecordExtensionUse):

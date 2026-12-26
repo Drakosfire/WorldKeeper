@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from hashlib import sha256
 from typing import TYPE_CHECKING, Protocol
 
 from dungeonmind.application.vnext.converted_passage import (
@@ -10,7 +11,7 @@ from dungeonmind.application.vnext.converted_passage import (
     ConvertedPassageIntent,
 )
 from dungeonmind.application.vnext.record_add import AddLookup
-from dungeonmind.application.vnext.record_document import DocumentPassageIntent
+from dungeonmind.application.vnext.record_document import DocumentPassageIntent, PdfPassageIntent
 from dungeonmind.application.vnext.record_publication import RecordPublicationIntent
 from dungeonmind.application.vnext.record_revision import RecordRevision
 from dungeonmind.contracts.vnext.knowledge import KnowledgeRevision
@@ -28,6 +29,7 @@ from worldkeeper.application.contracts import (
     ConvertedExtensionProof,
     ConvertedPassageProof,
     DocumentPassageProof,
+    PdfPassageProof,
     RecordParentProof,
 )
 
@@ -45,7 +47,10 @@ class RecordReader(Protocol):
         expected_parent_revision_id: str,
         entity_ids: frozenset[str],
         evidence_ref_ids: frozenset[str],
-        source_intent: RecordPublicationIntent | ConvertedPassageIntent | DocumentPassageIntent,
+        source_intent: RecordPublicationIntent
+        | ConvertedPassageIntent
+        | DocumentPassageIntent
+        | PdfPassageIntent,
     ) -> RecordPreparation: ...
 
 
@@ -53,7 +58,9 @@ class RecordReader(Protocol):
 class DungeonMindRecordPreparationAuthority:
     reader: RecordReader
     expected_parent_revision_id: str
-    source_intent: RecordPublicationIntent | ConvertedPassageIntent | DocumentPassageIntent
+    source_intent: (
+        RecordPublicationIntent | ConvertedPassageIntent | DocumentPassageIntent | PdfPassageIntent
+    )
 
     def read_change_dependencies(
         self, space_id: str, *, entity_ids: frozenset[str], evidence_ref_ids: frozenset[str]
@@ -93,29 +100,44 @@ class DungeonMindRecordPreparationAuthority:
         ):
             raise AuthorityIntegrityFailure("record preparation context mismatch")
         intent = self.source_intent
-        proof: ConvertedPassageProof | RecordParentProof | DocumentPassageProof
-        if isinstance(intent, DocumentPassageIntent):
+        proof: ConvertedPassageProof | RecordParentProof | DocumentPassageProof | PdfPassageProof
+        if isinstance(intent, (DocumentPassageIntent, PdfPassageIntent)):
             hashes = {
                 e.evidence_ref_id: canonical_sha256(e.model_dump(mode="json")) for e in evidence
             }
             if (
-                intent.parent_revision_id != parent.revision_id
+                intent.space_id != space_id
+                or intent.parent_revision_id != parent.revision_id
                 or intent.parent_envelope_sha256 != canonical_sha256(parent.model_dump(mode="json"))
                 or not ids
                 or ids != evidence_ref_ids
                 or intent.evidence_sha256 != canonical_sha256(hashes)
-                or len({(e.source_artifact_id, e.source_revision_id) for e in evidence}) != 1
                 or any(
                     e.evidence_role != "support"
                     or not e.can_open_source
                     or not e.can_highlight_span
-                    or not e.source_span_ref_id
                     for e in evidence
                 )
             ):
                 raise AuthorityIntegrityFailure("document selection mismatch")
             try:
-                proof = DocumentPassageProof(**asdict(intent))
+                if isinstance(intent, PdfPassageIntent):
+                    regions = [e for e in evidence if not e.source_span_ref_id]
+                    if not regions or any(
+                        not e.source_locator
+                        or not e.source_revision_id
+                        or e.evidence_ref_id
+                        != "pdf-region:" + sha256(e.source_locator.encode()).hexdigest()
+                        for e in regions
+                    ):
+                        raise ValueError("missing or changed PDF region")
+                    proof = PdfPassageProof(**asdict(intent))
+                else:
+                    if len(
+                        {(e.source_artifact_id, e.source_revision_id) for e in evidence}
+                    ) != 1 or not all(e.source_span_ref_id for e in evidence):
+                        raise ValueError("expected one document")
+                    proof = DocumentPassageProof(**asdict(intent))
             except ValueError as exc:
                 raise AuthorityIntegrityFailure("invalid document proof") from exc
         elif isinstance(intent, ConvertedPassageIntent):

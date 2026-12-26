@@ -84,6 +84,7 @@ from worldkeeper.application.contracts import (
     DocumentPassageProof,
     DurableObjectRef,
     LiteralFactValue,
+    PdfPassageProof,
     PreparedEvidenceWitness,
     PreparedWorldChange,
     RecordParentProof,
@@ -149,7 +150,8 @@ class DungeonMindVNextPreparationAuthority:
             lambda: build_parsed_knowledge_revision(
                 revision=revision,
                 decoded_content=decode_native_graph_payload(
-                    stored.graph_payload, graph_schema=revision.graph_schema,
+                    stored.graph_payload,
+                    graph_schema=revision.graph_schema,
                 ),
             )
         )
@@ -225,7 +227,9 @@ class DungeonMindPreparedProspectivePlan:
     parent_graph_payload_sha256: str | None
     domain_contract_ref: AuthorityRef
     semantic_profile_ref: AuthorityRef
-    record_parent: RecordParentProof | ConvertedPassageProof | DocumentPassageProof | None = None
+    record_parent: (
+        RecordParentProof | ConvertedPassageProof | DocumentPassageProof | PdfPassageProof | None
+    ) = None
     record_evidence: tuple[PreparedEvidenceWitness, ...] = ()
 
 
@@ -302,7 +306,7 @@ def _plan_payload(plan: DungeonMindPreparedProspectivePlan) -> dict[str, object]
         if not plan.parent_graph_payload_sha256 or plan.record_evidence:
             raise ValueError("missing snapshot parent proof")
         parent = {"parent_graph_payload_sha256": plan.parent_graph_payload_sha256}
-    elif isinstance(plan.record_parent, DocumentPassageProof):
+    elif isinstance(plan.record_parent, (DocumentPassageProof, PdfPassageProof)):
         document = plan.record_parent
         if (
             plan.parent_graph_payload_sha256 is not None
@@ -312,8 +316,9 @@ def _plan_payload(plan: DungeonMindPreparedProspectivePlan) -> dict[str, object]
             or len({e.evidence_ref_id for e in plan.record_evidence}) != len(plan.record_evidence)
         ):
             raise ValueError("ambiguous document passage proof")
+        tag = "pdf_passages_v1" if isinstance(document, PdfPassageProof) else "document_passages_v1"
         parent = {
-            "document_passages_v1": asdict(document),
+            tag: asdict(document),
             "record_evidence": [asdict(item) for item in plan.record_evidence],
         }
     elif isinstance(plan.record_parent, ConvertedPassageProof):

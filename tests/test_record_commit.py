@@ -359,6 +359,15 @@ def record_driver(monkeypatch):
         "dungeonmind.infrastructure.postgres.record_document",
         SimpleNamespace(RecordDocumentUse=Document),
     )
+
+    class Pdf(SimpleNamespace):
+        pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "dungeonmind.infrastructure.postgres.record_pdf_support",
+        SimpleNamespace(RecordPdfUse=Pdf),
+    )
     return Passage
 
 
