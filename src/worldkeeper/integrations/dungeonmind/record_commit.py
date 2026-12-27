@@ -250,10 +250,8 @@ class DungeonMindRecordCommitAuthority:
             expected = plan.prospective_contribution.model_dump_json()
 
             def authorize_review(conn: object, contribution: _Contribution) -> bool:
-                return (
-                    self.authorize(conn, contribution) is True
-                    and contribution.model_dump_json() == expected
-                )
+                matches_review = contribution.model_dump_json() == expected
+                return self.authorize(conn, contribution) is True and matches_review
 
             authorize = authorize_review
 

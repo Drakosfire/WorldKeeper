@@ -429,6 +429,16 @@ def test_review_bound_writer_checks_exact_compiled_contribution_and_current_acce
     allowed = False
     assert not command.authorize(connection, exact)
 
+    def restore_items(conn, contribution):
+        assert conn is connection
+        contribution.items.extend(exact.items)
+        return True
+
+    editing_authority = replace(authority, authorize=restore_items)
+    editing_command = editing_authority._command(prepared)
+    assert exact.items
+    assert not editing_command.authorize(connection, exact.model_copy(update={"items": []}))
+
 
 def test_review_bound_writer_rejects_a_different_review_before_compiling(monkeypatch):
     from worldkeeper.integrations.dungeonmind import record_commit
