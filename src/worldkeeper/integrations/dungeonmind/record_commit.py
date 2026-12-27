@@ -101,8 +101,13 @@ class DungeonMindRecordCommitAuthority:
         RecordLinkAdmission | RecordConnectedAdmission | RecordTargetAdmission | None
     ) = None
     checkpoint_before_dispatch: Callable[[], None] | None = None
+    expected_review: PreparedWorldChange | None = None
 
     def _command(self, prepared: PreparedWorldChange) -> RecordAddCommand:
+        if self.expected_review is not None and prepared != self.expected_review:
+            raise PreparedChangeIntegrityFailure(
+                "record writer received a different prepared review"
+            )
         try:
             plan = compile_prepared_change_to_dungeonmind(prepared)
         except (TypeError, ValueError) as exc:
@@ -238,6 +243,20 @@ class DungeonMindRecordCommitAuthority:
             ):
                 raise PreparedChangeIntegrityFailure("passage differs from reviewed evidence")
 
+        authorize = self.authorize
+        if self.expected_review is not None:
+            # The host checks current access. Bind that check to the exact
+            # contribution already compiled and verified by this adapter.
+            expected = plan.prospective_contribution.model_dump_json()
+
+            def authorize_review(conn: object, contribution: _Contribution) -> bool:
+                return (
+                    self.authorize(conn, contribution) is True
+                    and contribution.model_dump_json() == expected
+                )
+
+            authorize = authorize_review
+
         return RecordAddCommand(
             contribution=plan.prospective_contribution,
             dispositions=tuple(plan.dispositions),
@@ -247,7 +266,7 @@ class DungeonMindRecordCommitAuthority:
             semantic_profile=plan.semantic_profile,
             source=self.source,
             source_intent=intent,
-            authorize=self.authorize,
+            authorize=authorize,
             expected_parent_header_sha256=header,
             link_admission=self.link_admission,
         )

@@ -411,6 +411,39 @@ def test_link_admission_is_bound_to_the_same_command_as_the_review(record_driver
     assert _authority()._command(prepared).link_admission is None
 
 
+
+def test_review_bound_writer_checks_exact_compiled_contribution_and_current_access(record_driver):
+    prepared = _prepare(graph_payload_sha256=None, record_parent=PROOF)
+    allowed = True
+    connection = object()
+
+    def check_access(conn, _contribution):
+        assert conn is connection
+        return allowed
+
+    authority = replace(_authority(), authorize=check_access, expected_review=prepared)
+    command = authority._command(prepared)
+    exact = command.contribution.model_copy(deep=True)
+    assert command.authorize(connection, exact)
+    assert not command.authorize(connection, exact.model_copy(update={"items": []}))
+    allowed = False
+    assert not command.authorize(connection, exact)
+
+
+def test_review_bound_writer_rejects_a_different_review_before_compiling(monkeypatch):
+    from worldkeeper.integrations.dungeonmind import record_commit
+
+    prepared = _prepare(graph_payload_sha256=None, record_parent=PROOF)
+    authority = replace(_authority(), expected_review=prepared)
+    monkeypatch.setattr(
+        record_commit,
+        "compile_prepared_change_to_dungeonmind",
+        lambda *_: pytest.fail("a different review reached the compiler"),
+    )
+    with pytest.raises(PreparedChangeIntegrityFailure, match="different prepared review"):
+        authority.commit_and_verify(replace(prepared, warnings=("changed review",)))
+
+
 def test_passage_requires_the_exact_reviewed_parent_and_source(record_driver):
     from types import SimpleNamespace
 
