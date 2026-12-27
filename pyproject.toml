@@ -9,7 +9,7 @@ description = "Transport-neutral application boundary for governed World knowled
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "dungeonmind @ git+https://github.com/Drakosfire/DungeonMind.git@a08600961241d0cad137223b9a0aa53e981bf6cc",
+    "dungeonmind @ git+https://github.com/Drakosfire/DungeonMind.git@8561f2f65b65b0ade8b9ceec9e27273294b852ac",
 ]
 
 [dependency-groups]
