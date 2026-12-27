@@ -56,9 +56,9 @@ class Command:
         self.offline = False
         self.calls = []
 
-    def prepare(self, db):
+    def prepare_with_readback(self, db):
         self.calls.append("plan")
-        return self.intent
+        return self.intent, self.readback
 
     def dispatch(self, db, intent):
         assert intent == self.intent
@@ -66,8 +66,7 @@ class Command:
         if self.dispatch_error:
             raise self.dispatch_error
 
-    def read(self, db, intent):
-        assert intent == self.intent
+    def readback(self):
         self.calls.append("read")
         if self.offline:
             raise PersistenceUnavailableError("lost connection")
@@ -123,7 +122,7 @@ def test_host_checkpoint_runs_after_plan_and_before_dispatch(pending, monkeypatc
             command.calls.append("plan")
             raise PersistenceUnavailableError("offline")
 
-        monkeypatch.setattr(command, "prepare", fail_plan)
+        monkeypatch.setattr(command, "prepare_with_readback", fail_plan)
         with pytest.raises(CommitAuthorityIntegrityFailure, match="record plan"):
             authority.commit_and_verify(prepared)
         assert command.calls == ["plan"]
@@ -258,7 +257,8 @@ def test_lookup_failures_do_not_claim_commit_or_attempt_dispatch(
         command.calls.append(phase)
         raise cause
 
-    monkeypatch.setattr(command, "prepare" if phase == "plan" else "read", fail)
+    method = "prepare_with_readback" if phase == "plan" else "readback"
+    monkeypatch.setattr(command, method, fail)
     with pytest.raises(expected) as failure:
         _authority().read_prepared_change(prepared)
     assert not getattr(failure.value, "committed", False)
