@@ -108,6 +108,34 @@ def test_verified_bindings_after_dispatch_or_lost_reply(pending, lost):
     assert saved.assertion_results[0].semantic_role == "relationship"
 
 
+@pytest.mark.parametrize("failure", [None, "plan", "checkpoint"])
+def test_host_checkpoint_runs_after_plan_and_before_dispatch(pending, monkeypatch, failure):
+    prepared, command, _ = pending
+
+    def checkpoint():
+        command.calls.append("checkpoint")
+        if failure == "checkpoint":
+            raise RuntimeError("checkpoint failed")
+
+    authority = replace(_authority(), checkpoint_before_dispatch=checkpoint)
+    if failure == "plan":
+        def fail_plan(*_args):
+            command.calls.append("plan")
+            raise PersistenceUnavailableError("offline")
+
+        monkeypatch.setattr(command, "prepare", fail_plan)
+        with pytest.raises(CommitAuthorityIntegrityFailure, match="record plan"):
+            authority.commit_and_verify(prepared)
+        assert command.calls == ["plan"]
+    elif failure == "checkpoint":
+        with pytest.raises(RuntimeError, match="checkpoint failed"):
+            authority.commit_and_verify(prepared)
+        assert command.calls == ["plan", "checkpoint"]
+    else:
+        authority.commit_and_verify(prepared)
+        assert command.calls == ["plan", "checkpoint", "dispatch", "read"]
+
+
 @pytest.mark.parametrize("offline", [False, True])
 def test_uncertain_outcome_is_never_a_save_without_readback(pending, offline):
     prepared, command, commit = pending
