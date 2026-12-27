@@ -68,6 +68,7 @@ if TYPE_CHECKING:
     from dungeonmind.infrastructure.postgres.record_source import RecordSourceCommand
 
 _Contribution = ProspectiveKnowledgeContribution | ProspectiveKnowledgeContributionV2
+_Readback = Callable[[], KnowledgeProspectivePublicationResult | None]
 
 
 class RecordLinkRefused(RuntimeError):
@@ -271,23 +272,23 @@ class DungeonMindRecordCommitAuthority:
 
     def _plan(
         self, prepared: PreparedWorldChange
-    ) -> tuple[RecordAddCommand, RecordPublicationIntent]:
+    ) -> tuple[RecordAddCommand, RecordPublicationIntent, _Readback]:
         command = self._command(prepared)
-        intent = command.prepare(self.database)
+        intent, readback = command.prepare_with_readback(self.database)
         if (intent.space_id, intent.publication_id) != (
             prepared.space_id,
             prepared.dungeonmind_publication_id,
         ):
             raise CommitAuthorityIntegrityFailure("record intent identity mismatch")
-        return command, intent
+        return command, intent, readback
 
     def _read_witness(
         self,
         prepared: PreparedWorldChange,
-        command: RecordAddCommand,
         intent: RecordPublicationIntent,
+        readback: _Readback,
     ) -> CommitAuthorityWitness | None:
-        result = command.read(self.database, intent)
+        result = readback()
         if result is None:
             return None
         return self._witness(prepared, intent, result)
@@ -322,8 +323,8 @@ class DungeonMindRecordCommitAuthority:
     def read_prepared_change(self, prepared: PreparedWorldChange) -> VerifiedCommittedChange | None:
         """Check the exact operation without dispatch. Absence can race an in-flight commit."""
         try:
-            command, intent = self._plan(prepared)
-            witness = self._read_witness(prepared, command, intent)
+            _, intent, readback = self._plan(prepared)
+            witness = self._read_witness(prepared, intent, readback)
         except KnowledgePublicationIdempotencyConflictError as exc:
             raise PreparedChangeConflict(str(exc)) from exc
         except PersistenceUnavailableError as exc:
@@ -365,7 +366,7 @@ class DungeonMindRecordCommitAuthority:
 
     def commit_and_verify(self, prepared: PreparedWorldChange) -> CommitAuthorityWitness:
         try:
-            command, intent = self._plan(prepared)
+            command, intent, readback = self._plan(prepared)
         except (DungeonMindError, PermissionError, ValueError) as exc:
             raise CommitAuthorityIntegrityFailure("record plan unavailable") from exc
         if self.checkpoint_before_dispatch is not None:
@@ -387,7 +388,7 @@ class DungeonMindRecordCommitAuthority:
 
         child = intent.expected_published_revision_id
         try:
-            witness = self._read_witness(prepared, command, intent)
+            witness = self._read_witness(prepared, intent, readback)
             if witness is None:
                 raise ValueError("record readback missing")
             return witness

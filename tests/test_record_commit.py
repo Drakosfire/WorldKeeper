@@ -60,6 +60,10 @@ class Command:
         self.calls.append("plan")
         return self.intent
 
+    def prepare_with_readback(self, db):
+        intent = self.prepare(db)
+        return intent, lambda: self.read(db, intent)
+
     def dispatch(self, db, intent):
         assert intent == self.intent
         self.calls.append("dispatch")
