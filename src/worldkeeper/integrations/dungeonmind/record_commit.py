@@ -100,6 +100,7 @@ class DungeonMindRecordCommitAuthority:
     link_admission: (
         RecordLinkAdmission | RecordConnectedAdmission | RecordTargetAdmission | None
     ) = None
+    checkpoint_before_dispatch: Callable[[], None] | None = None
 
     def _command(self, prepared: PreparedWorldChange) -> RecordAddCommand:
         try:
@@ -350,6 +351,8 @@ class DungeonMindRecordCommitAuthority:
             command, intent = self._plan(prepared)
         except (DungeonMindError, PermissionError, ValueError) as exc:
             raise CommitAuthorityIntegrityFailure("record plan unavailable") from exc
+        if self.checkpoint_before_dispatch is not None:
+            self.checkpoint_before_dispatch()
         uncertain = False
         try:
             command.dispatch(self.database, intent)
