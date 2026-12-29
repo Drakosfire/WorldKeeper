@@ -190,7 +190,7 @@ wheels = [
 [[package]]
 name = "dungeonmind"
 version = "0.1.0"
-source = { git = "https://github.com/Drakosfire/DungeonMind.git?rev=fe754302e9c0a0b91b46b2aa679a9820c47bebe3#fe754302e9c0a0b91b46b2aa679a9820c47bebe3" }
+source = { git = "https://github.com/Drakosfire/DungeonMind.git?rev=6e493a96cda055aeb017f9ae5ecbf0fa7158d320#6e493a96cda055aeb017f9ae5ecbf0fa7158d320" }
 dependencies = [
     { name = "cryptography" },
     { name = "pydantic" },
@@ -458,7 +458,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "dungeonmind", git = "https://github.com/Drakosfire/DungeonMind.git?rev=fe754302e9c0a0b91b46b2aa679a9820c47bebe3" }]
+requires-dist = [{ name = "dungeonmind", git = "https://github.com/Drakosfire/DungeonMind.git?rev=6e493a96cda055aeb017f9ae5ecbf0fa7158d320" }]
 
 [package.metadata.requires-dev]
 dev = [
