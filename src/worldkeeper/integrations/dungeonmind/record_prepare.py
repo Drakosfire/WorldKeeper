@@ -133,10 +133,12 @@ class DungeonMindRecordPreparationAuthority:
                         raise ValueError("missing or changed PDF region")
                     proof = PdfPassageProof(**asdict(intent))
                 else:
-                    if len(
-                        {(e.source_artifact_id, e.source_revision_id) for e in evidence}
-                    ) != 1 or not all(e.source_span_ref_id for e in evidence):
-                        raise ValueError("expected one document")
+                    documents = {(e.source_artifact_id, e.source_revision_id) for e in evidence}
+                    if len(documents) != len({artifact for artifact, _ in documents}) or not all(
+                        e.source_artifact_id and e.source_revision_id and e.source_span_ref_id
+                        for e in evidence
+                    ):
+                        raise ValueError("expected one revision per text document")
                     proof = DocumentPassageProof(**asdict(intent))
             except ValueError as exc:
                 raise AuthorityIntegrityFailure("invalid document proof") from exc

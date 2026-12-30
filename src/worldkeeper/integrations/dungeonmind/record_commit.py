@@ -71,6 +71,49 @@ _Contribution = ProspectiveKnowledgeContribution | ProspectiveKnowledgeContribut
 _Readback = Callable[[], KnowledgeProspectivePublicationResult | None]
 
 
+def _verify_documents(
+    source: RecordDocumentUse, proof: DocumentPassageProof, prepared: PreparedWorldChange
+) -> None:
+    """Confirm each selected evidence key against its reviewed source revision."""
+    primary = source.selection
+    remaining = source.evidence_ref_ids
+    if primary.admission_id != proof.admission_id:
+        raise PreparedChangeIntegrityFailure("changed primary admission")
+    for _, keys in source.companions:
+        if not keys or not keys < remaining:
+            raise PreparedChangeIntegrityFailure("ambiguous document partition")
+        remaining = remaining - keys
+    expected = {}
+    admissions = set()
+    artifacts = set()
+    for document, keys in ((primary, remaining), *source.companions):
+        if (
+            document.space_id != proof.space_id
+            or document.revision_id != proof.parent_revision_id
+            or type(document.source_epoch) is not int
+            or document.source_epoch != proof.source_epoch
+            or document.admission_id in admissions
+            or document.source_artifact_id in artifacts
+        ):
+            raise PreparedChangeIntegrityFailure("document differs from review")
+        admissions.add(document.admission_id)
+        artifacts.add(document.source_artifact_id)
+        for key in keys:
+            expected[key] = (document.source_artifact_id, document.source_revision_id)
+    witnesses = prepared.evidence_witnesses
+    if (
+        len(witnesses) != len(expected)
+        or expected.keys() != {e.evidence_ref_id for e in witnesses}
+        or any(
+            expected.get(e.evidence_ref_id) != (e.source_artifact_id, e.source_revision_id)
+            or not e.source_span_ref_id
+            or e.evidence_role != "support"
+            for e in witnesses
+        )
+    ):
+        raise PreparedChangeIntegrityFailure("document differs from reviewed evidence")
+
+
 class RecordLinkRefused(RuntimeError):
     """Core checked the locked parent and declined a new connection."""
 
@@ -164,24 +207,7 @@ class DungeonMindRecordCommitAuthority:
                 self.source, RecordDocumentUse
             ):
                 raise PreparedChangeIntegrityFailure("expected the reviewed document selection")
-            document = self.source.selection
-            if (
-                document.space_id != proof.space_id
-                or document.revision_id != proof.parent_revision_id
-                or document.admission_id != proof.admission_id
-                or type(document.source_epoch) is not int
-                or document.source_epoch != proof.source_epoch
-                or self.source.evidence_ref_ids
-                != {e.evidence_ref_id for e in prepared.evidence_witnesses}
-                or any(
-                    e.source_artifact_id != document.source_artifact_id
-                    or e.source_revision_id != document.source_revision_id
-                    or not e.source_span_ref_id
-                    or e.evidence_role != "support"
-                    for e in prepared.evidence_witnesses
-                )
-            ):
-                raise PreparedChangeIntegrityFailure("document differs from reviewed evidence")
+            _verify_documents(self.source, proof, prepared)
             intent = DocumentPassageIntent(**asdict(proof))
             header = None
         elif isinstance(proof, ConvertedPassageProof):
