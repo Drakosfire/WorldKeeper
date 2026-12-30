@@ -243,7 +243,7 @@ class RecordParentProof:
 
 @dataclass(frozen=True, slots=True)
 class DocumentPassageProof:
-    """One reviewed admission, parent envelope and complete evidence set."""
+    """Primary admission and the complete reviewed document set at one parent."""
 
     space_id: str
     parent_revision_id: str

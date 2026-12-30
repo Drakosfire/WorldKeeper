@@ -19,11 +19,11 @@ from worldkeeper.integrations.dungeonmind.record_prepare import (
 )
 
 
-def _document(converted):
+def _document(converted, **changes):
     selected = _selected(converted)
     (first,) = selected.dependencies.evidence
     second = first.model_copy(
-        update={"evidence_ref_id": "ev:second", "source_span_ref_id": "span:second"}
+        update={"evidence_ref_id": "ev:second", "source_span_ref_id": "span:second", **changes}
     )
     hashes = {
         e.evidence_ref_id: canonical_sha256(e.model_dump(mode="json")) for e in (first, second)
@@ -78,6 +78,7 @@ def test_document_review_binds_exact_evidence(converted, record_driver):
             source_revision_id="srcrev:lab",
         ),
         evidence_ref_ids=frozenset({"ev:lab", "ev:second"}),
+        companions=(),
     )
     authority = replace(_authority(), source=source)
     command = authority._command(prepared)
@@ -100,3 +101,50 @@ def test_changed_document_rejected_at_preparation(field):
     selected.source_intent = replace(selected.source_intent, **{field: "f" * 64})
     with pytest.raises(AuthorityIntegrityFailure):
         _prepare(selected)
+
+
+def test_companion_witnesses_must_belong_to_reviewed_revisions(record_driver):
+    from dungeonmind.infrastructure.postgres.record_document import RecordDocumentUse
+
+    selected = _document(False, source_artifact_id="art:other", source_revision_id="srcrev:other")
+    prepared = _prepare(selected)
+    proof = prepared.record_parent
+    primary = SimpleNamespace(
+        space_id=proof.space_id,
+        revision_id=proof.parent_revision_id,
+        admission_id=proof.admission_id,
+        source_epoch=proof.source_epoch,
+        source_artifact_id="art:lab",
+        source_revision_id="srcrev:lab",
+    )
+    sibling = SimpleNamespace(
+        **{
+            **vars(primary),
+            "admission_id": "admission:other",
+            "source_artifact_id": "art:other",
+            "source_revision_id": "srcrev:other",
+        }
+    )
+    other = frozenset({"ev:second"})
+    source = RecordDocumentUse(
+        selection=primary,
+        evidence_ref_ids=other | {"ev:lab"},
+        companions=((sibling, other),),
+    )
+    authority = replace(_authority(), source=source)
+    command = authority._command(prepared)
+    assert command.source_intent == selected.source_intent
+    assert command.source is source
+    for invalid in ((), ((sibling, frozenset({"ev:lab"})),), ((sibling, other),) * 2):
+        source.companions = invalid
+        with pytest.raises(PreparedChangeIntegrityFailure):
+            authority._command(prepared)
+    source.companions = ((sibling, other),)
+    sibling.source_epoch += 1
+    with pytest.raises(PreparedChangeIntegrityFailure):
+        authority._command(prepared)
+
+
+def test_two_revisions_of_one_artifact_do_not_count_as_two_documents():
+    with pytest.raises(AuthorityIntegrityFailure):
+        _prepare(_document(False, source_revision_id="srcrev:other"))
